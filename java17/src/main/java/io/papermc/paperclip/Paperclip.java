@@ -28,11 +28,13 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 public final class Paperclip {
     private static final boolean ENABLE_LEAVES_PLUGIN =
@@ -77,11 +79,15 @@ public final class Paperclip {
 
     public static final Logger logger = new SimpleLogger("MorninggloryClip");
 
+    private static Set<String> disabledParts = Collections.emptySet();
+
     public static void main(final String[] args) {
         if (Path.of("").toAbsolutePath().toString().contains("!")) {
             System.err.println("MorninggloryClip may not run in a directory containing '!'. Please rename the affected folder.");
             System.exit(1);
         }
+
+        disabledParts = parseDisabledParts();
 
         if (!Boolean.getBoolean("morninggloryclip.disable.auto-update")) {
             AutoUpdate.init();
@@ -94,6 +100,97 @@ public final class Paperclip {
         logger.info("Calling main method in server main class: " + mainClassName);
         final Thread runThread = generateThread(args, mainClassName, classLoader, 1);
         runThread.start();
+    }
+
+    private static Set<String> parseDisabledParts() {
+        final String value = System.getProperty("morninggloryclip.disablePart");
+        if (value == null || value.isBlank()) {
+            return Collections.emptySet();
+        }
+        final Set<String> result = Arrays.stream(value.split("[,;]\\s*"))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toUnmodifiableSet());
+        if (!result.isEmpty()) {
+            logger.info("Disabled extend parts: " + result);
+        }
+        return result;
+    }
+
+    private static PatchEntry[] filterPatches(final PatchEntry[] patches) {
+        if (disabledParts.isEmpty()) {
+            return patches;
+        }
+        final PatchEntry[] filtered = Arrays.stream(patches)
+                .filter(p -> p.isBasePatch() || !disabledParts.contains(p.part()))
+                .toArray(PatchEntry[]::new);
+        final int removed = patches.length - filtered.length;
+        if (removed > 0) {
+            logger.info("Filtered out " + removed + " patch(es) belonging to disabled parts.");
+        }
+        return filtered;
+    }
+
+    private static final String PART_STATE_FILE = ".extend-parts-state";
+
+    /**
+     * Reads the previously-active part set from the state file. If the set changed (parts were
+     * toggled on/off), proactively deletes output files that were produced by now-disabled parts.
+     * This makes switching deterministic rather than relying solely on hash-mismatch recovery.
+     */
+    private static void invalidateStalePartOutputs(final Path repoDir, final PatchEntry[] allPatches) {
+        final Path stateFile = repoDir.resolve(PART_STATE_FILE);
+        if (!Files.exists(stateFile)) {
+            return; // First run or no prior state
+        }
+
+        final Set<String> previousDisabled = readPartState(stateFile);
+        if (previousDisabled.equals(disabledParts)) {
+            return; // No change
+        }
+
+        // Parts that WERE enabled but are NOW disabled → delete their outputs
+        final Set<String> newlyDisabled = new HashSet<>(disabledParts);
+        // previousDisabled ⊆ enabled_before; parts newly in disabledParts were previously applied
+        for (PatchEntry patch : allPatches) {
+            if (patch.isBasePatch()) continue;
+            if (newlyDisabled.contains(patch.part())) {
+                final Path stale = repoDir.resolve(patch.location()).resolve(patch.outputPath());
+                if (Files.exists(stale)) {
+                    try {
+                        Files.delete(stale);
+                        logger.info("Deleted stale output for disabled part '" + patch.part() + "': " + patch.outputPath());
+                    } catch (IOException e) {
+                        logger.warn("Failed to delete stale output: " + stale + " (" + e.getMessage() + ")");
+                    }
+                }
+            }
+        }
+
+        logger.info("Extend parts changed: " + previousDisabled + " -> " + disabledParts + "; invalidated affected outputs.");
+    }
+
+    private static Set<String> readPartState(final Path stateFile) {
+        try {
+            final String content = Files.readString(stateFile).trim();
+            if (content.isEmpty() || content.equals("NONE")) {
+                return Collections.emptySet();
+            }
+            return new HashSet<>(Arrays.asList(content.split(",")));
+        } catch (IOException e) {
+            return Collections.emptySet();
+        }
+    }
+
+    private static void savePartState(final Path repoDir) {
+        final Path stateFile = repoDir.resolve(PART_STATE_FILE);
+        try {
+            Files.createDirectories(stateFile.getParent());
+            final String value = disabledParts.isEmpty() ? "NONE" : String.join(",", disabledParts);
+            Files.writeString(stateFile, value);
+        } catch (IOException e) {
+            logger.warn("Failed to save part state: " + e.getMessage());
+        }
     }
 
     private static @NotNull ClassLoader getClassLoaderForLaunch(URL[] setupClasspathUrls) {
@@ -170,7 +267,11 @@ public final class Paperclip {
         final var repoDir = Path.of(System.getProperty("bundlerRepoDir", ""));
         final boolean onlyUseMojangSource = Boolean.getBoolean("morninggloryclip.useMojangSource");
 
-        final PatchEntry[] patches = findPatches();
+        final PatchEntry[] allPatches = findPatches();
+        final PatchEntry[] patches = filterPatches(allPatches);
+
+        // Invalidate stale cached outputs when the active part set changes
+        invalidateStalePartOutputs(repoDir, allPatches);
         final Path baseFile;
         if (onlyUseMojangSource) {
             baseFile = getDownloadContextFromMojang(repoDir).getOutputFile(repoDir);
@@ -194,6 +295,9 @@ public final class Paperclip {
         }
 
         final Map<String, Map<String, URL>> classpathUrls = extractAndApplyPatches(baseFile, patches, repoDir);
+
+        // Record the currently active disabled-part set for next-run comparison
+        savePartState(repoDir);
 
         if (Boolean.getBoolean("paperclip.patchonly")) {
             System.exit(0);
@@ -412,10 +516,14 @@ public final class Paperclip {
             throw new IllegalStateException("Patches provided without patch target");
         }
 
+        // Ensure base patches are applied before part patches for correct chaining.
+        final PatchEntry[] sorted = Arrays.copyOf(patches, patches.length);
+        Arrays.sort(sorted, (a, b) -> Boolean.compare(b.isBasePatch(), a.isBasePatch()));
+
         try (final FileSystem originalFs = FileSystems.newFileSystem(originalJar)) {
             final Path originalRootDir = originalFs.getPath("/");
 
-            for (final PatchEntry patch : patches) {
+            for (final PatchEntry patch : sorted) {
                 patch.applyPatch(urls, originalRootDir, repoDir);
             }
         } catch (final IOException e) {

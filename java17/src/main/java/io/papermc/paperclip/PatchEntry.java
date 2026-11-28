@@ -30,9 +30,14 @@ record PatchEntry(
         byte[] outputHash,
         String originalPath,
         String patchPath,
-        String outputPath
+        String outputPath,
+        String part
 ) {
     private static boolean announced = false;
+
+    boolean isBasePatch() {
+        return part == null || part.isEmpty();
+    }
 
     static PatchEntry[] parse(final BufferedReader reader) throws IOException {
         var result = new PatchEntry[8];
@@ -67,7 +72,7 @@ record PatchEntry(
         }
 
         final var parts = line.split("\t");
-        if (parts.length != 7) {
+        if (parts.length < 7 || parts.length > 8) {
             throw new IllegalStateException("Invalid patch data line: " + line);
         }
 
@@ -78,15 +83,13 @@ record PatchEntry(
                 Util.fromHex(parts[3]),
                 parts[4],
                 parts[5],
-                parts[6]
+                parts[6],
+                parts.length == 8 ? parts[7] : ""
         );
     }
 
     void applyPatch(final Map<String, Map<String, URL>> urls, final Path originalRootDir, final Path repoDir) throws IOException {
-        final Path inputDir = originalRootDir.resolve("META-INF").resolve(this.location);
         final Path targetDir = repoDir.resolve(this.location);
-
-        final Path inputFile = inputDir.resolve(this.originalPath);
         final Path outputFile = targetDir.resolve(this.outputPath);
 
         if (Files.exists(outputFile) && Util.isFileValid(outputFile, this.outputHash)) {
@@ -97,6 +100,15 @@ record PatchEntry(
         if (!announced) {
             System.out.println("Applying patches");
             announced = true;
+        }
+
+        // Base patches read from the original vanilla jar; part patches read from the
+        // output of previously applied patches (chained from base result).
+        final Path inputFile;
+        if (this.isBasePatch()) {
+            inputFile = originalRootDir.resolve("META-INF").resolve(this.location).resolve(this.originalPath);
+        } else {
+            inputFile = targetDir.resolve(this.originalPath);
         }
 
         if (Files.notExists(inputFile)) {
