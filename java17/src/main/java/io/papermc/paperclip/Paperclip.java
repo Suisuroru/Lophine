@@ -103,7 +103,11 @@ public final class Paperclip {
     }
 
     private static Set<String> parseDisabledParts() {
-        final String value = System.getProperty("morninggloryclip.disablePart");
+        // The disable key is a MODULE. disableModule is primary; disablePart is a legacy alias.
+        String value = System.getProperty("morninggloryclip.disableModule");
+        if (value == null || value.isBlank()) {
+            value = System.getProperty("morninggloryclip.disablePart");
+        }
         if (value == null || value.isBlank()) {
             return Collections.emptySet();
         }
@@ -112,7 +116,7 @@ public final class Paperclip {
                 .filter(s -> !s.isEmpty())
                 .collect(Collectors.toUnmodifiableSet());
         if (!result.isEmpty()) {
-            logger.info("Disabled extend parts: " + result);
+            logger.info("Disabled extend modules: " + result);
         }
         return result;
     }
