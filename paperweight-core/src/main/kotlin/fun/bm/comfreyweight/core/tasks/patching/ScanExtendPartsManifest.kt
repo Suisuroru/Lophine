@@ -7,7 +7,8 @@ import java.nio.file.Path
 import kotlin.io.path.*
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
-import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -25,7 +26,10 @@ import org.gradle.work.DisableCachingByDefault
 @DisableCachingByDefault(because = "Lightweight scan of patch files")
 abstract class ScanExtendPartsManifest : BaseTask() {
 
-    @get:InputDirectory
+    // InputFiles tracks directory contents while allowing a configured directory to be absent.
+    // InputDirectory would reject it before run() can emit the empty manifest.
+    @get:InputFiles
+    @get:Optional
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val extendPatchDir: DirectoryProperty
 

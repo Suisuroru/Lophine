@@ -170,11 +170,19 @@ abstract class ImportExtendRepos : BaseTask() {
                     }
                     var applied = 0
                     for (patch in patchFiles) {
+                        // Normalize CRLF -> LF so a Windows core.autocrlf checkout of the .patch files cannot
+                        // break git apply against the LF imported tree. ISO-8859-1 keeps the bytes unchanged.
+                        val normalized = String(Files.readAllBytes(patch), Charsets.ISO_8859_1)
+                            .replace("\r\n", "\n").toByteArray(Charsets.ISO_8859_1)
+                        val tmp = Files.createTempFile("cw-sourcepatch-", ".patch")
                         try {
-                            Git(target)("apply", "--whitespace=fix", patch.toAbsolutePath().toString()).executeSilently(silenceErr = true)
+                            Files.write(tmp, normalized)
+                            Git(target)("apply", "--whitespace=fix", tmp.toAbsolutePath().toString()).executeSilently(silenceErr = true)
                             applied++
                         } catch (e: Throwable) {
                             logger.warn("  source patch '" + patch.fileName + "' failed to apply on " + repo.name + ": " + e.message)
+                        } finally {
+                            Files.deleteIfExists(tmp)
                         }
                     }
                     if (applied > 0) {

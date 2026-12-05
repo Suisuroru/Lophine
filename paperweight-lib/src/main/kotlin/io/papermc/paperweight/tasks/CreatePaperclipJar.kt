@@ -230,14 +230,14 @@ abstract class CreatePaperclipJar : JavaLauncherZippedTask() {
             val baseVersion = baseVersions.firstOrNull { it.id == fullVersion.id } ?: continue
             if (fullVersion.hash == baseVersion.hash) continue
             val module = resolveModule(moduleManifestMap, fullVersion.id, fullVersion.path, partsMapping)
-            partJobs += partQueue.submitPatchJob(rootDir, baseBundlerRoot, fullBundlerRoot, baseVersion, fullVersion, EntryLocation.VERSION, module)
+            partJobs += partQueue.submitPatchJob(rootDir, baseBundlerRoot, fullBundlerRoot, baseVersion, fullVersion, EntryLocation.VERSION, module, "module")
         }
 
         for (fullLibrary in fullLibraries) {
             val baseLibrary = baseLibraries.firstOrNull { it.id == fullLibrary.id } ?: continue
             if (fullLibrary.hash == baseLibrary.hash) continue
             val module = resolveModule(moduleManifestMap, fullLibrary.id.toString(), fullLibrary.path, partsMapping)
-            partJobs += partQueue.submitPatchJob(rootDir, baseBundlerRoot, fullBundlerRoot, baseLibrary, fullLibrary, EntryLocation.LIBRARY, module)
+            partJobs += partQueue.submitPatchJob(rootDir, baseBundlerRoot, fullBundlerRoot, baseLibrary, fullLibrary, EntryLocation.LIBRARY, module, "module")
         }
 
         partQueue.await()
@@ -363,11 +363,15 @@ abstract class CreatePaperclipJar : JavaLauncherZippedTask() {
         originalEntry: FileEntry<*>,
         newEntry: FileEntry<*>,
         location: EntryLocation,
-        part: String = ""
+        part: String = "",
+        patchStage: String = ""
     ): PatchJob {
         val outputFile = location.resolve(rootDir, newEntry.path)
         outputFile.deleteForcefully()
-        val patchFile = outputFile.resolveSibling(Paths.get(originalEntry.path).name + ".patch")
+        // Both stages may patch the same bundler entry. Keep the base patch resource intact
+        // when writing the base -> full delta, including when no module tag was resolved.
+        val stageSuffix = if (patchStage.isEmpty()) "" else ".$patchStage"
+        val patchFile = outputFile.resolveSibling(Paths.get(originalEntry.path).name + stageSuffix + ".patch")
 
         // The original files are in a zip file system, which can't be serialized as that is going outside the JVM
         // So we copy it out to a real file
