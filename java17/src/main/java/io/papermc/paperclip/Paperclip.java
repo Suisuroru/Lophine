@@ -7,6 +7,7 @@ import org.jetbrains.annotations.Nullable;
 import org.leavesmc.leavesclip.logger.Logger;
 import org.leavesmc.leavesclip.logger.SimpleLogger;
 import org.leavesmc.leavesclip.mixin.*;
+import fun.bm.morninggloryclip.mixin.BuiltInMixinConfigs;
 import org.leavesmc.leavesclip.mixin.plugins.condition.BuildInfoInjector;
 import org.spongepowered.asm.launch.MixinBootstrap;
 import org.spongepowered.asm.mixin.FabricUtil;
@@ -189,7 +190,7 @@ public final class Paperclip {
     private static void savePartState(final Path repoDir) {
         final Path stateFile = repoDir.resolve(PART_STATE_FILE);
         try {
-            Files.createDirectories(stateFile.getParent());
+            Files.createDirectories(stateFile.toAbsolutePath().getParent());
             final String value = disabledParts.isEmpty() ? "NONE" : String.join(",", disabledParts);
             Files.writeString(stateFile, value);
         } catch (IOException e) {
@@ -198,13 +199,16 @@ public final class Paperclip {
     }
 
     private static @NotNull ClassLoader getClassLoaderForLaunch(URL[] setupClasspathUrls) {
-        if (ENABLE_LEAVES_PLUGIN) {
-            logger.info("Leaves plugin has been enabled. Bootstrapping with mixin environment.");
+        final Map<String, String> builtInConfigs = BuiltInMixinConfigs.discover(setupClasspathUrls, disabledParts);
+        if (ENABLE_LEAVES_PLUGIN || !builtInConfigs.isEmpty()) {
+            logger.info("Bootstrapping mixin environment; built-in module configurations: " + builtInConfigs);
 
-            BuildInfoInjector.inject();
+            if (ENABLE_LEAVES_PLUGIN) {
+                BuildInfoInjector.inject();
+                PluginResolver.extractMixins();
+                MixinJarResolver.resolveMixinJars();
+            }
             overrideAsmVersion();
-            PluginResolver.extractMixins();
-            MixinJarResolver.resolveMixinJars();
 
             System.setProperty("mixin.bootstrapService", MixinServiceKnotBootstrap.class.getName());
             System.setProperty("mixin.service", MixinServiceKnot.class.getName());
@@ -213,19 +217,22 @@ public final class Paperclip {
             System.arraycopy(MixinJarResolver.jarUrls, 0, classpathUrls, setupClasspathUrls.length, MixinJarResolver.jarUrls.length);
 
             final ClassLoader parentClassLoader = Paperclip.class.getClassLoader();
-            MixinServiceKnot.classLoader = Paperclip.class.getClassLoader();
+            // The service must see active server resources even during bootstrap.
+            MixinServiceKnot.classLoader = new URLClassLoader(classpathUrls, parentClassLoader);
 
             MixinBootstrap.init();
             MixinEnvironment.getDefaultEnvironment().setSide(MixinEnvironment.Side.SERVER);
 
             var createdClassLoader = new MixinURLClassLoader(classpathUrls, parentClassLoader);
 
-            Mixins.addConfiguration("mixin-extras.init.mixins.json");
             MixinServiceKnot.classLoader = createdClassLoader;
+            Mixins.addConfiguration("mixin-extras.init.mixins.json");
+            builtInConfigs.keySet().forEach(Mixins::addConfiguration);
             MixinJarResolver.mixinConfigs.forEach(Mixins::addConfiguration);
             Mixins.getConfigs().forEach(config -> {
                 final String mixinConfigName = config.getName();
-                final String pluginId = MixinJarResolver.getPluginId(mixinConfigName);
+                final String pluginId = builtInConfigs.containsKey(mixinConfigName)
+                        ? builtInConfigs.get(mixinConfigName) : MixinJarResolver.getPluginId(mixinConfigName);
                 if (pluginId == null) {
                     return;
                 }

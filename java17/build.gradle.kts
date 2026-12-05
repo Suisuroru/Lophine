@@ -25,7 +25,7 @@ repositories {
 dependencies {
     implementation("io.sigpipe:jbsdiff:1.0")
     implementation("org.leavesmc:leaves-plugin-mixin-condition:1.0.0")
-    implementation("io.github.llamalad7:mixinextras-common:0.4.1")
+    implementation("io.github.llamalad7:mixinextras-common:0.5.5")
     implementation("net.fabricmc:access-widener:2.1.0")
     implementation("net.fabricmc:sponge-mixin:0.17.4+mixin.0.8.7") {
         exclude(group = "com.google.code.gson", module = "gson")
