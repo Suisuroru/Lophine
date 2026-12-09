@@ -188,9 +188,17 @@ public final class Paperclip {
     }
 
     private static void savePartState(final Path repoDir) {
-        final Path stateFile = repoDir.resolve(PART_STATE_FILE);
+        if (repoDir == null) {
+            return;
+        }
+        final Path stateFile = repoDir.resolve(PART_STATE_FILE).toAbsolutePath();
+        final Path parent = stateFile.getParent();
+        if (parent == null) {
+            // Relative/empty bundlerRepoDir -> nothing to persist; never NPE.
+            return;
+        }
         try {
-            Files.createDirectories(stateFile.toAbsolutePath().getParent());
+            Files.createDirectories(parent);
             final String value = disabledParts.isEmpty() ? "NONE" : String.join(",", disabledParts);
             Files.writeString(stateFile, value);
         } catch (IOException e) {
