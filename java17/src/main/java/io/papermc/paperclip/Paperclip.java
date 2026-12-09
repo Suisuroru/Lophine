@@ -144,7 +144,7 @@ public final class Paperclip {
      * This makes switching deterministic rather than relying solely on hash-mismatch recovery.
      */
     private static void invalidateStalePartOutputs(final Path repoDir, final PatchEntry[] allPatches) {
-        final Path stateFile = repoDir.resolve(PART_STATE_FILE);
+        final Path stateFile = repoDir.resolve(PART_STATE_FILE).toAbsolutePath();
         if (!Files.exists(stateFile)) {
             return; // First run or no prior state
         }
@@ -160,7 +160,7 @@ public final class Paperclip {
         for (PatchEntry patch : allPatches) {
             if (patch.isBasePatch()) continue;
             if (newlyDisabled.contains(patch.part())) {
-                final Path stale = repoDir.resolve(patch.location()).resolve(patch.outputPath());
+                final Path stale = repoDir.resolve(patch.location()).resolve(patch.outputPath()).toAbsolutePath();
                 if (Files.exists(stale)) {
                     try {
                         Files.delete(stale);
