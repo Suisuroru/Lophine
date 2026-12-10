@@ -60,12 +60,21 @@ abstract class ImportExtendRepos : BaseTask() {
     @get:Optional
     abstract val repoFilter: Property<String>
 
+    /** Maintainer identity stamped on the per-patch extension commits (and thus format-patch From:). */
+    @get:Input
+    abstract val authorName: Property<String>
+
+    @get:Input
+    abstract val authorEmail: Property<String>
+
     override fun init() {
         super.init()
         importRootDir.convention(layout.projectDirectory.dir(".."))
         reposDir.convention(layout.projectDirectory.dir("../carpet"))
         annotationImport.convention("fun.bm.morninggloryclip.annotation.ExtendModule")
         repoFilter.convention("")
+        authorName.convention("Helvetica Volubi")
+        authorEmail.convention("suisuroru@blue-millennium.fun")
     }
 
     @TaskAction
@@ -127,8 +136,8 @@ abstract class ImportExtendRepos : BaseTask() {
             }
             // Start a git repo for the tracked target.
             Git(target)("init", "--quiet").executeSilently(silenceErr = true)
-            Git(target)("config", "user.email", "comfreyweight@localhost").runSilently(silenceErr = true)
-            Git(target)("config", "user.name", "ComfreyWeight").runSilently(silenceErr = true)
+            Git(target)("config", "user.email", authorEmail.get()).runSilently(silenceErr = true)
+            Git(target)("config", "user.name", authorName.get()).runSilently(silenceErr = true)
 
             val rules = buildRedirectRules(repo.redirect)
             val blacklistMatchers = repo.blacklist.mapNotNull { glob ->
@@ -181,19 +190,14 @@ abstract class ImportExtendRepos : BaseTask() {
                         val abs = tmp.toAbsolutePath().toString()
                         try {
                             Files.write(tmp, normalized)
-                            // Feature-patch style (like Minecraft feature patches): git am applies a format-patch
-                            // mbox commit directly -> one commit per patch, subject preserved, so history round-trips
-                            // through rebuildExtendSourcePatches. Legacy plain-diff patches fall back to apply + commit.
-                            val amOk = runCatching { Git(target)("am", "--3way", abs).executeSilently(silenceErr = true) }.isSuccess
-                            if (!amOk) {
-                                Git(target)("am", "--quit").runSilently(silenceErr = true)
-                                Git(target)("checkout", "--", ".").runSilently(silenceErr = true)
-                                Git(target)("clean", "-ffd").runSilently(silenceErr = true)
-                                Git(target)("apply", "--whitespace=fix", abs).executeSilently(silenceErr = true)
-                                Git(target)("add", "-A").executeSilently(silenceErr = true)
-                                val subject = patch.fileName.toString().removeSuffix(".patch").replaceFirst(Regex("^\\d+-"), "")
-                                Git(target)("commit", "-m", subject, "--no-verify", "--allow-empty").runSilently(silenceErr = true)
-                            }
+                            // git apply reads the diff body of both plain-diff and format-patch (mbox) files and
+                            // ignores the mail headers, so the commit author is deterministic (configured maintainer
+                            // identity) rather than inherited from an old From: line. One commit per patch keeps the
+                            // feature-patch history that rebuildExtendSourcePatches exports back via format-patch.
+                            Git(target)("apply", "--whitespace=fix", abs).executeSilently(silenceErr = true)
+                            Git(target)("add", "-A").executeSilently(silenceErr = true)
+                            val subject = patch.fileName.toString().removeSuffix(".patch").replaceFirst(Regex("^\\d+-"), "")
+                            Git(target)("commit", "--author=" + authorName.get() + " <" + authorEmail.get() + ">", "-m", subject, "--no-verify", "--allow-empty").runSilently(silenceErr = true)
                             applied++
                         } catch (e: Throwable) {
                             Git(target)("am", "--quit").runSilently(silenceErr = true)
