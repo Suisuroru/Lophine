@@ -159,6 +159,9 @@ abstract class ImportExtendRepos : BaseTask() {
             // so they are not an uncommitted diff that would leak into generated carpet patches.
             Git(target)("add", "-A").executeSilently(silenceErr = true)
             Git(target)("commit", "-m", "Import " + repo.name + "@" + ref + " (merged sources + redirect + @ExtendModule)", "--no-verify").runSilently(silenceErr = true)
+            // Feature-patch style: mark the pristine processed base so rebuildExtendSourcePatches can
+            // `git format-patch cw-source-base..HEAD` (one .patch per commit) and future applies run from here.
+            Git(target)("tag", "-f", "cw-source-base").runSilently(silenceErr = true)
             // N4b-3: apply tracked source patches (fabric-strip etc.) on top of the base commit so in-tree
             // edits are durable across the destructive re-import. Patch paths are relative to this repo target.
             val patchDirName = repo.patchDir
@@ -171,23 +174,35 @@ abstract class ImportExtendRepos : BaseTask() {
                     var applied = 0
                     for (patch in patchFiles) {
                         // Normalize CRLF -> LF so a Windows core.autocrlf checkout of the .patch files cannot
-                        // break git apply against the LF imported tree. ISO-8859-1 keeps the bytes unchanged.
+                        // break patch application against the LF imported tree. ISO-8859-1 keeps bytes unchanged.
                         val normalized = String(Files.readAllBytes(patch), Charsets.ISO_8859_1)
                             .replace("\r\n", "\n").toByteArray(Charsets.ISO_8859_1)
                         val tmp = Files.createTempFile("cw-sourcepatch-", ".patch")
+                        val abs = tmp.toAbsolutePath().toString()
                         try {
                             Files.write(tmp, normalized)
-                            Git(target)("apply", "--whitespace=fix", tmp.toAbsolutePath().toString()).executeSilently(silenceErr = true)
+                            // Feature-patch style (like Minecraft feature patches): git am applies a format-patch
+                            // mbox commit directly -> one commit per patch, subject preserved, so history round-trips
+                            // through rebuildExtendSourcePatches. Legacy plain-diff patches fall back to apply + commit.
+                            val amOk = runCatching { Git(target)("am", "--3way", abs).executeSilently(silenceErr = true) }.isSuccess
+                            if (!amOk) {
+                                Git(target)("am", "--quit").runSilently(silenceErr = true)
+                                Git(target)("checkout", "--", ".").runSilently(silenceErr = true)
+                                Git(target)("clean", "-ffd").runSilently(silenceErr = true)
+                                Git(target)("apply", "--whitespace=fix", abs).executeSilently(silenceErr = true)
+                                Git(target)("add", "-A").executeSilently(silenceErr = true)
+                                val subject = patch.fileName.toString().removeSuffix(".patch").replaceFirst(Regex("^\\d+-"), "")
+                                Git(target)("commit", "-m", subject, "--no-verify", "--allow-empty").runSilently(silenceErr = true)
+                            }
                             applied++
                         } catch (e: Throwable) {
+                            Git(target)("am", "--quit").runSilently(silenceErr = true)
+                            Git(target)("checkout", "--", ".").runSilently(silenceErr = true)
+                            Git(target)("clean", "-ffd").runSilently(silenceErr = true)
                             logger.warn("  source patch '" + patch.fileName + "' failed to apply on " + repo.name + ": " + e.message)
                         } finally {
                             Files.deleteIfExists(tmp)
                         }
-                    }
-                    if (applied > 0) {
-                        Git(target)("add", "-A").executeSilently(silenceErr = true)
-                        Git(target)("commit", "-m", "Apply " + applied + " carpet source patch(es) [carpet-module]", "--no-verify").runSilently(silenceErr = true)
                     }
                     logger.lifecycle("  source-patches " + patchDirName + ": applied " + applied + "/" + patchFiles.size)
                 } else {

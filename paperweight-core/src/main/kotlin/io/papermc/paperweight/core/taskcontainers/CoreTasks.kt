@@ -27,6 +27,7 @@ import io.papermc.paperweight.core.extension.ForkConfig
 import io.papermc.paperweight.core.tasks.ExtractMinecraftSources
 import `fun`.bm.comfreyweight.core.tasks.GenerateRedirectDraft
 import `fun`.bm.comfreyweight.core.tasks.ImportExtendRepos
+import `fun`.bm.comfreyweight.core.tasks.RebuildExtendSourcePatches
 import io.papermc.paperweight.core.tasks.ImportLibraryFiles
 import io.papermc.paperweight.core.tasks.IndexLibraryFiles
 import io.papermc.paperweight.core.tasks.SetupMinecraftSources
@@ -105,6 +106,13 @@ class CoreTasks(
         group = GENERAL_TASK_GROUP
         description = "Clones [repos] extension repositories, applies [redirect] and stamps @ExtendModule"
         importConfig.set(project.coreExt.activeFork.flatMap { it.importConfig }.orElse(project.coreExt.paper.importConfig))
+    }
+
+    val rebuildExtendSourcePatches = tasks.register<RebuildExtendSourcePatches>("rebuildExtendSourcePatches") {
+        group = GENERAL_TASK_GROUP
+        description = "Rebuilds imported extension repos' tracked source patches from their per-patch commits (feature-patch style: git format-patch cw-source-base..HEAD)"
+        importConfig.set(project.coreExt.activeFork.flatMap { it.importConfig }.orElse(project.coreExt.paper.importConfig))
+        dependsOn(importExtendRepos)
     }
 
     // Produce a reviewable [redirect] draft by matching the imported tree against the Minecraft sources.
