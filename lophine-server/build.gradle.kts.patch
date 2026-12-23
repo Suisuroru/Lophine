@@ -134,7 +134,7 @@
      }
  }
  val log4jPlugins = sourceSets.create("log4jPlugins") {
-@@ -143,7 +_,28 @@
+@@ -143,7 +_,23 @@
  }
  
  dependencies {
@@ -149,11 +149,6 @@
 +    implementation("net.openhft:affinity:3.23.3")
 +    compileOnly("net.fabricmc:sponge-mixin:0.17.4+mixin.0.8.7") // N4c-0: Mixin API for carpet @Mixin/@Accessor interfaces
 +    compileOnly("io.github.llamalad7:mixinextras-common:0.5.5")
-+    // Only the offline inventory proxy still references Fabric. Never bundle it.
-+    if (!providers.gradleProperty("carpetBase").isPresent) {
-+        compileOnly("net.fabricmc.fabric-api:fabric-api-base:2.0.6+fcdff87f5d") { isTransitive = false }
-+        compileOnly("net.fabricmc.fabric-api:fabric-events-interaction-v0:5.3.6+3434d6d95d") { isTransitive = false }
-+    }
 +    // Leaves start - leaves plugin
 +    implementation("org.spongepowered:configurate-gson:4.2.0-SNAPSHOT") {
 +        exclude(group = "com.google.code.gson", module = "gson")

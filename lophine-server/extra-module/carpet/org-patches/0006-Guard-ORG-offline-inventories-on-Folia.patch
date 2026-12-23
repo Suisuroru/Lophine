@@ -1,0 +1,1169 @@
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/util/PlayerManagerMixin.java b/src/main/java/boat/carpetorgaddition/mixin/util/PlayerManagerMixin.java
+index 7636ac9b249c3d20c5ba067913282e336a0b9214..c9a5c86f2e9bb42969b40aa7aec6c27372789d54 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/util/PlayerManagerMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/util/PlayerManagerMixin.java
+@@ -4,18 +4,13 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ import boat.carpetorgaddition.periodic.ServerComponentCoordinator;
+ import boat.carpetorgaddition.periodic.task.schedule.ReLoginTask;
+-import boat.carpetorgaddition.util.ServerUtils;
+ import boat.carpetorgaddition.wheel.FakePlayerSpawner;
+-import boat.carpetorgaddition.wheel.inventory.FabricPlayerAccessManager;
+ import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+ import com.llamalad7.mixinextras.sugar.Local;
+-import net.minecraft.network.Connection;
+ import net.minecraft.network.chat.Component;
+ import net.minecraft.network.protocol.Packet;
+ import net.minecraft.server.MinecraftServer;
+ import net.minecraft.server.level.ServerPlayer;
+-import net.minecraft.server.network.CommonListenerCookie;
+-import net.minecraft.server.players.NameAndId;
+ import net.minecraft.server.players.PlayerList;
+ import org.slf4j.Logger;
+ import org.spongepowered.asm.mixin.Final;
+@@ -25,7 +20,6 @@ import org.spongepowered.asm.mixin.injection.At;
+ import org.spongepowered.asm.mixin.injection.Inject;
+ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+ 
+-import java.util.Set;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(PlayerList.class)
+@@ -47,26 +41,6 @@ public class PlayerManagerMixin {
+         return !FakePlayerSpawner.SILENCE.orElse(false);
+     }
+ 
+-    /**
+-     * 如果被打开物品栏的玩家在物品栏被打开的期间上线，则自动关闭打开物品栏玩家的GUI
+-     */
+-    @Inject(method = "placeNewPlayer", at = @At("HEAD"))
+-    private void closePlayerInventory(Connection connection, ServerPlayer player, CommonListenerCookie cookie, CallbackInfo ci) {
+-        MinecraftServer server = ServerUtils.getServer(player);
+-        ServerComponentCoordinator coordinator = ServerComponentCoordinator.of(server);
+-        FabricPlayerAccessManager accessManager = coordinator.getAccessManager();
+-        if (accessManager.hasViewers()) {
+-            NameAndId entry = player.nameAndId();
+-            Set<ServerPlayer> viewers = accessManager.getViewers(entry);
+-            if (viewers.isEmpty()) {
+-                return;
+-            }
+-            for (ServerPlayer viewer : Set.copyOf(viewers)) {
+-                viewer.closeContainer();
+-            }
+-        }
+-    }
+-
+     @WrapWithCondition(method = "remove", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/players/PlayerList;broadcastAll(Lnet/minecraft/network/protocol/Packet;)V"))
+     private boolean remove(PlayerList instance, Packet<?> packet, @Local(argsOnly = true, name = "player") ServerPlayer player) {
+         // 如果当前玩家正在进行重复上下线任务，则不向客户端发送玩家退出的数据包，避免玩家列表闪烁
+diff --git a/src/main/java/boat/carpetorgaddition/network/handler/ObjectSearchTaskPacketHandler.java b/src/main/java/boat/carpetorgaddition/network/handler/ObjectSearchTaskPacketHandler.java
+index a3be5b1201dd681d79ec9c1de9f4f3bdb54b81ad..f2537f8cff6f61ada81df6d15ca092d9ab854769 100644
+--- a/src/main/java/boat/carpetorgaddition/network/handler/ObjectSearchTaskPacketHandler.java
++++ b/src/main/java/boat/carpetorgaddition/network/handler/ObjectSearchTaskPacketHandler.java
+@@ -48,7 +48,7 @@ public class ObjectSearchTaskPacketHandler {
+             CommandUtils.handlingException(e, source);
+             return;
+         }
+-        int radius = packet.json().get("range").getAsInt();
++        int radius = packet.key() == ObjectSearchTaskC2SPacket.Type.OFFLINE_PLAYER_ITEM ? 0 : packet.json().get("range").getAsInt();
+         if (!ownsSearchArea(world, blockPos, radius)) {
+             return;
+         }
+@@ -97,24 +97,21 @@ public class ObjectSearchTaskPacketHandler {
+ 
+     private static boolean validRequest(ObjectSearchTaskC2SPacket packet) {
+         String field = switch (packet.key()) {
+-            case ITEM, TRADE_ITEM -> "items";
++            case ITEM, TRADE_ITEM, OFFLINE_PLAYER_ITEM -> "items";
+             case BLOCK -> "blocks";
+             case TRADE_ENCHANTED_BOOK -> "enchantments";
+-            // Offline inventories still require FabricPlayerAccessor.
+             default -> null;
+         };
+         if (field == null || packet.json() == null) {
+             return false;
+         }
+-        JsonElement range = packet.json().get("range");
+         JsonElement ids = packet.json().get(field);
+-        if (range == null || !range.isJsonPrimitive() || !range.getAsJsonPrimitive().isNumber()
+-                || ids == null || !ids.isJsonArray() || ids.getAsJsonArray().isEmpty()) {
+-            return false;
+-        }
+-        double radius = range.getAsDouble();
+-        if (!(radius >= 0 && radius <= FinderCommand.MAX_HORIZONTAL_RADIUS && radius == range.getAsInt())) {
+-            return false;
++        if (ids == null || !ids.isJsonArray() || ids.getAsJsonArray().isEmpty()) return false;
++        if (packet.key() != ObjectSearchTaskC2SPacket.Type.OFFLINE_PLAYER_ITEM) {
++            JsonElement range = packet.json().get("range");
++            if (range == null || !range.isJsonPrimitive() || !range.getAsJsonPrimitive().isNumber()) return false;
++            double radius = range.getAsDouble();
++            if (!(radius >= 0 && radius <= FinderCommand.MAX_HORIZONTAL_RADIUS && radius == range.getAsInt())) return false;
+         }
+         for (JsonElement id : ids.getAsJsonArray()) {
+             if (!id.isJsonPrimitive() || !id.getAsJsonPrimitive().isString() || Identifier.tryParse(id.getAsString()) == null) {
+@@ -133,6 +130,10 @@ public class ObjectSearchTaskPacketHandler {
+                 BlockEntityTraverser traverser = new BlockEntityTraverser(world, blockPos, decode.range());
+                 yield new ItemSearchTask(world, predicate, traverser, source, player);
+             }
++            case OFFLINE_PLAYER_ITEM -> {
++                var decode = ObjectSearchTaskCodecs.OFFLINE_PLAYER_SEARCH_CODEC.decode(packet.json());
++                yield new OfflinePlayerInventorySearchTask(source, ItemStackPredicate.of(decode.list(), packet.name()), player);
++            }
+             case BLOCK -> {
+                 ObjectSearchTaskCodecs.BlockSearchContext decode = ObjectSearchTaskCodecs.BLOCK_SEARCH_CODEC.decode(packet.json());
+                 BlockStatePredicate predicate = BlockStatePredicate.ofBlocks(decode.list(), packet.name());
+@@ -157,6 +158,10 @@ public class ObjectSearchTaskPacketHandler {
+ 
+     private void checkPermission(ObjectSearchTaskC2SPacket.Type type, CommandSourceStack source) throws CommandSyntaxException {
+         CommandPermission permission = switch (type) {
++            case OFFLINE_PLAYER_ITEM -> {
++                CommandPermission item = PermissionManager.getPermission(FinderCommand.FINDER_ITEM);
++                yield item != null && item.test(source) ? PermissionManager.getPermission(FinderCommand.FINDER_ITEM_FROM_OFFLINE_PLAYER) : null;
++            }
+             case ITEM -> PermissionManager.getPermission(FinderCommand.FINDER_ITEM);
+             case TRADE_ITEM, TRADE_ENCHANTED_BOOK -> PermissionManager.getPermission("finder.trade");
+             case BLOCK -> PermissionManager.getPermission(FinderCommand.FINDER_BLOCK);
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java b/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java
+index 9e82416b9383e799534cdaee788a735f537a4163..e8b26cd414ecf67c4c0bdb6df4e2910c276499fc 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java
+@@ -87,7 +87,6 @@ public class ServerComponentCoordinator {
+         ServerTickRateManager tickManager = this.server.tickRateManager();
+         this.serverTaskManager.tick(tickManager);
+         this.pageManager.tick();
+-        this.accessManager.tick();
+     }
+ 
+     public ParcelManager getParcelManager() {
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/task/search/AbstractOfflinePlayerSearchTask.java b/src/main/java/boat/carpetorgaddition/periodic/task/search/AbstractOfflinePlayerSearchTask.java
+index cab795b79233d6b47fd67afae5d94e1954c153c3..983ce74122630b6baade97c76eb1ea7122a629b7 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/task/search/AbstractOfflinePlayerSearchTask.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/task/search/AbstractOfflinePlayerSearchTask.java
+@@ -3,7 +3,6 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAddition;
+-import boat.carpetorgaddition.exception.FileOperationException;
+ import boat.carpetorgaddition.periodic.ServerComponentCoordinator;
+ import boat.carpetorgaddition.util.IOUtils;
+ import boat.carpetorgaddition.util.MathUtils;
+@@ -11,9 +10,6 @@ import boat.carpetorgaddition.util.ServerUtils;
+ import boat.carpetorgaddition.wheel.GameProfileCache;
+ import boat.carpetorgaddition.wheel.ProgressBar;
+ import boat.carpetorgaddition.wheel.WorldFormat;
+-import boat.carpetorgaddition.wheel.inventory.FabricPlayerAccessManager;
+-import boat.carpetorgaddition.wheel.inventory.FabricPlayerAccessor;
+-import boat.carpetorgaddition.wheel.inventory.OfflinePlayerInventory;
+ import boat.carpetorgaddition.wheel.page.PageManager;
+ import boat.carpetorgaddition.wheel.page.PagedCollection;
+ import boat.carpetorgaddition.wheel.text.LocalizationKey;
+@@ -36,7 +32,6 @@ import java.time.LocalDateTime;
+ import java.time.format.DateTimeFormatter;
+ import java.time.format.DateTimeParseException;
+ import java.time.temporal.ChronoUnit;
+-import java.util.List;
+ import java.util.Optional;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -49,21 +44,16 @@ public abstract class AbstractOfflinePlayerSearchTask extends ServerSearchTask {
+      * 因文件损坏等原因暂时无法读取数据的玩家的UUID
+      */
+     private static final Set<UUID> CORRUPTED_PLAYER_DATAS = ConcurrentHashMap.newKeySet();
+-    /**
+-     * 已经备份过的文件，不再重新备份
+-     */
+-    private static final Set<UUID> BACKED_UP_FILES = ConcurrentHashMap.newKeySet();
+     /**
+      * 备份失败的文件，跳过查询
+      */
+     public static final Set<UUID> INVALID_PLAYER_DATAS = ConcurrentHashMap.newKeySet();
+     public static final ScopedValue<UUID> CURRENT_UUID = ScopedValue.newInstance();
+-    public static final ScopedValue<Boolean> UPGRADING = ScopedValue.newInstance();
+     public static final String UNKNOWN = "[Unknown]";
+     private static final DateTimeFormatter FORMATTER = FileNameDateFormatter.FORMATTER;
+     private static final ThreadPoolExecutor CPU_TASK_EXECUTOR = new ThreadPoolExecutor(
+-            Runtime.getRuntime().availableProcessors() + 1,
+-            Runtime.getRuntime().availableProcessors() + 1,
++            2,
++            2,
+             5,
+             TimeUnit.MINUTES,
+             new LinkedBlockingQueue<>(),
+@@ -80,8 +70,6 @@ public abstract class AbstractOfflinePlayerSearchTask extends ServerSearchTask {
+     /**
+      * 备份文件夹所在位置
+      */
+-    private final WorldFormat worldFormat;
+-    private final FabricPlayerAccessManager accessManager;
+     /**
+      * 总的玩家数量
+      */
+@@ -89,11 +77,6 @@ public abstract class AbstractOfflinePlayerSearchTask extends ServerSearchTask {
+     protected final MinecraftServer server;
+     private final File[] files;
+     protected State taksState = State.START;
+-    /**
+-     * 备份文件夹的目录
+-     */
+-    private volatile WorldFormat backupFileDirectory;
+-    private final Object backupInitLock = new Object();
+     protected final PagedCollection pagedCollection;
+     /**
+      * 开始查找的时间
+@@ -122,10 +105,8 @@ public abstract class AbstractOfflinePlayerSearchTask extends ServerSearchTask {
+         if (this.files == null) {
+             throw new IllegalStateException("Unable to read \"playerdata\" folder");
+         }
+-        this.worldFormat = createWorldFormat(this.server);
+         PageManager manager = ServerComponentCoordinator.of(this.server).getPageManager();
+         this.pagedCollection = manager.newPagedCollection(this.source);
+-        this.accessManager = ServerComponentCoordinator.of(this.server).getAccessManager();
+     }
+ 
+     private static WorldFormat createWorldFormat(MinecraftServer server) {
+@@ -182,7 +163,7 @@ public abstract class AbstractOfflinePlayerSearchTask extends ServerSearchTask {
+     private void start() {
+         for (File file : this.files) {
+             this.checkCancelled();
+-            if (file.getName().endsWith(".dat")) {
++            if (file.getName().endsWith(".dat") && java.nio.file.Files.isRegularFile(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                 UUID uuid;
+                 try {
+                     uuid = UUID.fromString(file.getName().split("\\.")[0]);
+@@ -190,6 +171,7 @@ public abstract class AbstractOfflinePlayerSearchTask extends ServerSearchTask {
+                     // 游戏在保存玩家数据时可能产生<玩家UUID>-<随机字符串>.dat文件
+                     continue;
+                 }
++                if (!file.getName().equals(uuid + ".dat")) continue;
+                 this.submit(file, uuid);
+                 this.total++;
+             }
+@@ -244,7 +226,7 @@ public abstract class AbstractOfflinePlayerSearchTask extends ServerSearchTask {
+         }
+         NameAndId entry = optional.get();
+         // 不从在线玩家物品栏查找物品
+-        if (this.server.getPlayerList().getPlayerByName(entry.name()) != null) {
++        if (this.server.getPlayerList().getPlayer(uuid) != null) {
+             return;
+         }
+         ScopedValue.where(CURRENT_UUID, uuid).run(() -> this.search(nbt, entry, unknownPlayer));
+@@ -252,132 +234,14 @@ public abstract class AbstractOfflinePlayerSearchTask extends ServerSearchTask {
+ 
+     protected abstract void search(CompoundTag nbt, NameAndId entry, boolean unknownPlayer);
+ 
+-    /**
+-     * 读取玩家NBT数据，如果NBT版本低于当前游戏NBT版本，则先将数据备份再升级
+-     *
+-     * @param unsafe 玩家数据文件
+-     * @param uuid   玩家的UUID
+-     * @return 玩家的NBT数据
+-     */
++    // Finder is read-only. Never simulate a login or upgrade an offline save from a worker.
+     @Nullable
+-    private CompoundTag readNbt(File unsafe, UUID uuid) throws IOException {
+-        CompoundTag nbt = readNbt(unsafe);
+-        int version = NbtUtils.getDataVersion(nbt, -1);
+-        // 使用<而不是==，因为存档可能降级
+-        if (this.isCorruptedPlayerData(uuid) || version < ServerUtils.getMinecraftDataVersion()) {
+-            // 升级或修复玩家数据
+-            if (!this.isCancelled() && this.backupAndUpdate(unsafe, uuid)) {
+-                return readNbt(unsafe);
+-            }
+-            return null;
+-        } else {
+-            return nbt;
+-        }
+-    }
+-
+-    private CompoundTag readNbt(File file) throws IOException {
+-        return NbtIo.readCompressed(file.toPath(), NbtAccounter.unlimitedHeap());
+-    }
+-
+-    /**
+-     * 备份并更新玩家数据文件<br>
+-     * 如果NBT数据版本低，直接升级NBT并备份<br>
+-     * 如果读取物品数据时出错，则下一次查找物品时修复并备份
+-     *
+-     * @return 是否备份成功
+-     */
+-    private boolean backupAndUpdate(File unsafe, UUID uuid) {
+-        // 模拟玩家登录，更新玩家数据文件
+-        Optional<NameAndId> optional = GameProfileCache.getInstance()
+-                .getNameAndIdOrUnknown(uuid)
+-                .filter(entry -> ServerUtils.isPlayerDataExists(server, entry.id()));
+-        if (optional.isEmpty()) {
+-            return false;
+-        }
+-        NameAndId entry = optional.get();
+-        try {
+-            // 备份文件
+-            this.backup(unsafe, uuid);
+-        } catch (RuntimeException e) {
+-            // 备份失败的文件
+-            CarpetOrgAddition.LOGGER.warn("Player data has expired: {}", uuid, e);
+-            INVALID_PLAYER_DATAS.add(uuid);
+-            return false;
+-        }
+-        FabricPlayerAccessor accessor = ScopedValue.where(UPGRADING, true).call(() -> this.accessManager.getOrCreateBlocking(entry, this::isCancelled));
+-        OfflinePlayerInventory inventory = new OfflinePlayerInventory(accessor);
+-        inventory.setShowLog(false);
+-        inventory.startOpen(this.player);
+-        inventory.stopOpen(this.player);
+-        return true;
+-    }
+-
+-    private void backup(File file, UUID uuid) {
+-        // 这里只会数据更新时执行一次，多次执行则认为数据已经不可修复
+-        if (this.shouldBackup(file, uuid)) {
+-            File backup = this.getBackupFileDirectory().file(file.getName());
+-            File parent = backup.getParentFile();
+-            if (parent.isDirectory() || parent.mkdirs()) {
+-                IOUtils.copyFile(file, backup);
+-                BACKED_UP_FILES.add(uuid);
+-                removeCorruptedPlayerUUID(uuid);
+-            } else {
+-                throw new FileOperationException();
+-            }
+-            return;
+-        }
+-        throw new IllegalStateException();
+-    }
+-
+-    /**
+-     * 如果这名玩家的数据曾经备份过，则无需备份<br>
+-     * 如果这么玩家的数据已经存在于备份文件夹了，则无需备份<br>
+-     * 其它情况都需要备份
+-     *
+-     * @return 当前文件是否需要备份
+-     */
+-    private boolean shouldBackup(File file, UUID uuid) {
+-        // 已经有备份了，无需备份
+-        if (BACKED_UP_FILES.contains(uuid)) {
+-            return false;
+-        }
+-        // 正常情况下，list元素数量不多于1个
+-        List<String> list = this.worldFormat.listFiles()
+-                .stream()
+-                .filter(File::isDirectory)
+-                .map(File::getName)
+-                .filter(this::parseDirectoryName)
+-                .sorted()
+-                .toList();
+-        // 当前数据版本还没有备份
+-        if (list.isEmpty()) {
+-            return true;
+-        }
+-        // 获取最新的备份文件夹
+-        File directory = this.worldFormat.directory(list.getLast());
+-        // 已经有备份了，无需备份
+-        if (IOUtils.containsIdenticalFile(directory, file)) {
+-            BACKED_UP_FILES.add(uuid);
+-            return false;
+-        }
+-        return true;
+-    }
+-
+-    /**
+-     * 检查文件夹名称是否是备份文件夹的名称
+-     */
+-    private boolean parseDirectoryName(String name) {
+-        String end = "_" + ServerUtils.CURRENT_DATA_VERSION;
+-        if (name.endsWith(end)) {
+-            String dateTimeFormat = name.substring(0, name.length() - end.length());
+-            try {
+-                FORMATTER.parse(dateTimeFormat);
+-                return true;
+-            } catch (DateTimeParseException e) {
+-                return false;
+-            }
+-        }
+-        return false;
++    private CompoundTag readNbt(File file, UUID uuid) throws IOException {
++        if (isCorruptedPlayerData(uuid) || server.getPlayerList().getPlayer(uuid) != null) return null;
++        CompoundTag nbt = NbtIo.readCompressed(file.toPath(), NbtAccounter.create(64L << 20));
++        if (NbtUtils.getDataVersion(nbt, -1) != ServerUtils.CURRENT_DATA_VERSION) return null;
++        if (nbt.contains("UUID") && nbt.read("UUID", net.minecraft.core.UUIDUtil.CODEC).filter(uuid::equals).isEmpty()) return null;
++        return nbt;
+     }
+ 
+     /**
+@@ -459,25 +323,9 @@ public abstract class AbstractOfflinePlayerSearchTask extends ServerSearchTask {
+ 
+     public static void clear() {
+         CORRUPTED_PLAYER_DATAS.clear();
+-        BACKED_UP_FILES.clear();
+         INVALID_PLAYER_DATAS.clear();
+     }
+ 
+-    /**
+-     * @return 获取备份目录
+-     */
+-    private WorldFormat getBackupFileDirectory() {
+-        if (this.backupFileDirectory == null) {
+-            synchronized (this.backupInitLock) {
+-                if (this.backupFileDirectory == null) {
+-                    String time = LocalDateTime.now().format(FORMATTER) + "_" + ServerUtils.getMinecraftDataVersion();
+-                    this.backupFileDirectory = this.worldFormat.resolve(time);
+-                }
+-            }
+-        }
+-        return this.backupFileDirectory;
+-    }
+-
+     protected abstract LocalizationKey getLocalizationKey();
+ 
+     @Override
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/FabricPlayerAccessManager.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/FabricPlayerAccessManager.java
+index 161ff0bebe7dddccc350bc98d3af78957fa63629..056d475b605eb2662bbc1cc4e677e19e7027e6d9 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/FabricPlayerAccessManager.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/FabricPlayerAccessManager.java
+@@ -1,217 +1,24 @@
+ package boat.carpetorgaddition.wheel.inventory;
+-import fun.bm.morninggloryclip.annotation.ExtendModule;
+-
+ 
+-import boat.carpetorgaddition.periodic.task.search.AbstractOfflinePlayerSearchTask;
+-import boat.carpetorgaddition.util.ServerUtils;
+-import com.google.common.collect.Queues;
+ import com.mojang.authlib.GameProfile;
++import fun.bm.morninggloryclip.annotation.ExtendModule;
+ import net.minecraft.server.MinecraftServer;
+-import net.minecraft.server.level.ServerPlayer;
+ import net.minecraft.server.players.NameAndId;
+ 
+-import java.util.Map;
+-import java.util.Queue;
+-import java.util.Set;
+-import java.util.concurrent.CancellationException;
+-import java.util.concurrent.ConcurrentHashMap;
+-import java.util.concurrent.TimeUnit;
+-import java.util.concurrent.atomic.AtomicReference;
+-import java.util.concurrent.locks.Condition;
+-import java.util.concurrent.locks.Lock;
+-import java.util.concurrent.locks.ReentrantLock;
+-import java.util.function.BooleanSupplier;
+-import java.util.function.Supplier;
+-
+ @ExtendModule(module = "carpet", part = "org")
+ public class FabricPlayerAccessManager {
+     private final MinecraftServer server;
+-    /**
+-     * 正在操作物品栏的玩家，键表示被打开物品栏玩家的配置文件，值表示正在打开物品栏的玩家集合
+-     */
+-    private final Map<NameAndId, Set<ServerPlayer>> viewers = new ConcurrentHashMap<>();
+-    /**
+-     * 配置文件对应的Fabric玩家访问器
+-     */
+-    private final Map<NameAndId, FabricPlayerAccessor> accessors = new ConcurrentHashMap<>();
+-    private final Queue<FabricPlayerAccessorEntry> queue = Queues.newConcurrentLinkedQueue();
+-    /**
+-     * 上次处理队列的时间
+-     */
+-    private volatile long lastProcessingTime = System.currentTimeMillis();
+-    private static final long TICK_PROCESSING_BUDGET_MS = 25L;
+-    private static final long HEALTH_CHECK_TIMEOUT_MS = 8000L;
+-    private static final long AWAIT_TIMEOUT_MS = 1000L;
+ 
+     public FabricPlayerAccessManager(MinecraftServer server) {
+         this.server = server;
+     }
+ 
+-    public void tick() {
+-        if (this.queue.isEmpty()) {
+-            return;
+-        }
+-        this.server.execute(this::createFabricPlayerAccessor);
+-    }
+-
+     public FabricPlayerAccessor getOrCreate(GameProfile gameProfile) {
+         return getOrCreate(new NameAndId(gameProfile));
+     }
+ 
+     public FabricPlayerAccessor getOrCreate(NameAndId entry) {
+-        return this.accessors.computeIfAbsent(entry, profile -> new FabricPlayerAccessor(this.server, profile, this));
+-    }
+-
+-    public FabricPlayerAccessor getOrCreateBlocking(NameAndId nameAndId, BooleanSupplier interrupt) {
+-        boolean upgrading = AbstractOfflinePlayerSearchTask.UPGRADING.orElse(false);
+-        return this.accessors.computeIfAbsent(nameAndId, _ -> {
+-            // 在多个线程调用构造方法存在并发问题
+-            Supplier<FabricPlayerAccessor> supplier = () ->
+-                    ScopedValue.where(AbstractOfflinePlayerSearchTask.UPGRADING, upgrading).call(
+-                            () -> new FabricPlayerAccessor(this.server, nameAndId, this)
+-                    );
+-            FabricPlayerAccessorEntry entry = new FabricPlayerAccessorEntry(supplier, interrupt);
+-            this.queue.add(entry);
+-            Lock lock = entry.getLock();
+-            Condition condition = entry.getCondition();
+-            try {
+-                lock.lock();
+-                while (true) {
+-                    if (interrupt.getAsBoolean()) {
+-                        throw new CancellationException();
+-                    }
+-                    RuntimeException exception = entry.getException();
+-                    if (exception != null) {
+-                        throw new IllegalStateException(exception);
+-                    }
+-                    FabricPlayerAccessor first = entry.getAccessor();
+-                    if (first != null) {
+-                        return first;
+-                    }
+-                    try {
+-                        //noinspection ResultOfMethodCallIgnored
+-                        condition.await(AWAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+-                    } catch (InterruptedException e) {
+-                        throw new CancellationException("Thread interrupted");
+-                    }
+-                    if (ServerUtils.isRunning(this.server)) {
+-                        FabricPlayerAccessor second = entry.getAccessor();
+-                        if (second != null) {
+-                            return second;
+-                        }
+-                        // 长时间没有任务被处理，可能发生了阻塞
+-                        long time = System.currentTimeMillis() - this.lastProcessingTime;
+-                        if (time > HEALTH_CHECK_TIMEOUT_MS) {
+-                            throw new IllegalStateException("FabricPlayerAccessManager blocked " + time + " ms, queue size: " + this.queue.size() + ", profile: " + nameAndId);
+-                        }
+-                    } else {
+-                        throw new IllegalStateException("The server has been shut down");
+-                    }
+-                }
+-            } finally {
+-                lock.unlock();
+-            }
+-        });
+-    }
+-
+-    private void createFabricPlayerAccessor() {
+-        long time = System.currentTimeMillis();
+-        while (true) {
+-            // 将剩余任务推迟到下一个游戏刻执行
+-            if (System.currentTimeMillis() - time > TICK_PROCESSING_BUDGET_MS) {
+-                return;
+-            }
+-            FabricPlayerAccessorEntry entry = this.queue.poll();
+-            if (entry == null || entry.isInterrupt()) {
+-                return;
+-            }
+-            Lock lock = entry.getLock();
+-            Condition condition = entry.getCondition();
+-            try {
+-                lock.lock();
+-                try {
+-                    entry.createAccessor();
+-                } catch (RuntimeException e) {
+-                    entry.setException(e);
+-                } finally {
+-                    condition.signalAll();
+-                }
+-            } finally {
+-                lock.unlock();
+-            }
+-            // 任务被执行了，更新上次执行任务的时间
+-            this.lastProcessingTime = System.currentTimeMillis();
+-        }
+-    }
+-
+-    /**
+-     * @return 是否有玩家正在查看离线玩家物品栏
+-     */
+-    public boolean hasViewers() {
+-        return !this.viewers.isEmpty();
+-    }
+-
+-    /**
+-     * 获取所有正在查看指定离线玩家物品栏的玩家
+-     */
+-    public Set<ServerPlayer> getViewers(NameAndId entry) {
+-        Set<ServerPlayer> set = this.viewers.get(entry);
+-        return set == null ? Set.of() : set;
+-    }
+-
+-    public void addViewers(NameAndId entry, Set<ServerPlayer> viewers) {
+-        this.viewers.put(entry, viewers);
+-    }
+-
+-    public void removeAccessor(NameAndId entry) {
+-        this.accessors.remove(entry);
+-    }
+-
+-    public void removeViewer(NameAndId entry) {
+-        this.viewers.remove(entry);
+-    }
+-
+-    public static class FabricPlayerAccessorEntry {
+-        private final Supplier<FabricPlayerAccessor> supplier;
+-        private final BooleanSupplier interrupt;
+-        private final AtomicReference<FabricPlayerAccessor> accessor;
+-        private final AtomicReference<RuntimeException> exception;
+-        private final Lock lock = new ReentrantLock();
+-        private final Condition condition = this.lock.newCondition();
+-
+-        private FabricPlayerAccessorEntry(Supplier<FabricPlayerAccessor> supplier, BooleanSupplier interrupt) {
+-            this.supplier = supplier;
+-            this.interrupt = interrupt;
+-            this.accessor = new AtomicReference<>();
+-            this.exception = new AtomicReference<>();
+-        }
+-
+-        private void createAccessor() {
+-            this.accessor.set(this.supplier.get());
+-        }
+-
+-        private void setException(RuntimeException exception) {
+-            this.exception.set(exception);
+-        }
+-
+-        private FabricPlayerAccessor getAccessor() {
+-            return this.accessor.get();
+-        }
+-
+-        private RuntimeException getException() {
+-            return this.exception.get();
+-        }
+-
+-        private Lock getLock() {
+-            return this.lock;
+-        }
+-
+-        private Condition getCondition() {
+-            return this.condition;
+-        }
+-
+-        public boolean isInterrupt() {
+-            return this.interrupt.getAsBoolean();
+-        }
++        // Never share mutable slots between viewers on different Folia regions.
++        return new FabricPlayerAccessor(server, entry);
+     }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/FabricPlayerAccessor.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/FabricPlayerAccessor.java
+index a13a525021da09eb4a8ac68000ef425887bc9d24..69be22e6ab7711c8ded24f603a7f69d35578af90 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/FabricPlayerAccessor.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/FabricPlayerAccessor.java
+@@ -1,107 +1,194 @@
+ package boat.carpetorgaddition.wheel.inventory;
+-import fun.bm.morninggloryclip.annotation.ExtendModule;
+-
+ 
+ import boat.carpetorgaddition.CarpetOrgAddition;
+-import boat.carpetorgaddition.mixin.accessor.PlayerManagerAccessor;
+-import com.mojang.authlib.GameProfile;
+-import net.fabricmc.fabric.api.entity.FakePlayer;
++import boat.carpetorgaddition.util.ServerUtils;
++import ca.spottedleaf.moonrise.common.util.TickThread;
++import com.mojang.serialization.DynamicOps;
++import fun.bm.lophine.carpet.fakeplayer.FakePlayerAdmission;
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++import net.minecraft.core.UUIDUtil;
++import net.minecraft.nbt.*;
+ import net.minecraft.network.Connection;
++import net.minecraft.network.protocol.PacketFlow;
+ import net.minecraft.server.MinecraftServer;
+-import net.minecraft.server.level.ServerLevel;
+ import net.minecraft.server.level.ServerPlayer;
+-import net.minecraft.server.network.CommonListenerCookie;
+ import net.minecraft.server.players.NameAndId;
+ import net.minecraft.server.players.PlayerList;
+-import net.minecraft.util.ProblemReporter;
++import net.minecraft.world.Container;
++import net.minecraft.world.ItemStackWithSlot;
++import net.minecraft.world.SimpleContainer;
+ import net.minecraft.world.entity.player.Inventory;
+-import net.minecraft.world.inventory.PlayerEnderChestContainer;
+-import net.minecraft.world.level.Level;
+-import net.minecraft.world.level.storage.TagValueInput;
+-import net.minecraft.world.level.storage.ValueInput;
++import net.minecraft.world.item.ItemStack;
++import net.minecraft.world.level.storage.LevelResource;
++import org.spigotmc.SpigotConfig;
+ 
+-import java.util.HashSet;
+-import java.util.Optional;
+-import java.util.Set;
+-import java.util.function.Consumer;
++import java.io.IOException;
++import java.io.UncheckedIOException;
++import java.nio.file.Files;
++import java.nio.file.LinkOption;
++import java.nio.file.Path;
++import java.nio.file.StandardCopyOption;
+ 
++/** A private ORG inventory view. Never join a synthetic player or load the saved vehicle. */
+ @ExtendModule(module = "carpet", part = "org")
+ public class FabricPlayerAccessor {
+-    private final FakePlayer fabricPlayer;
+     private final MinecraftServer server;
+-    private final FabricPlayerAccessManager accessManager;
+-    /**
+-     * 正在查看物品栏的玩家数
+-     */
+-    private final Set<ServerPlayer> viewers = new HashSet<>();
+     private final NameAndId entry;
+-    public static final ScopedValue<Boolean> INIT_FABRIC_PLAYER = ScopedValue.newInstance();
++    private final Path file;
++    private final DynamicOps<Tag> ops;
++    private final SimulatePlayerInventory inventory;
++    private final SimpleContainer enderChest;
++    private CompoundTag original;
++    private ServerPlayer viewer;
++    private boolean closed;
+ 
+-    public FabricPlayerAccessor(MinecraftServer server, NameAndId entry, FabricPlayerAccessManager accessManager) {
++    FabricPlayerAccessor(MinecraftServer server, NameAndId entry) {
+         this.server = server;
+-        this.fabricPlayer = FakePlayer.get(server.overworld(), new GameProfile(entry.id(), entry.name()));
+         this.entry = entry;
+-        this.initFakePlayer(server);
+-        this.accessManager = accessManager;
+-        this.accessManager.addViewers(entry, this.viewers);
++        this.file = server.getWorldPath(LevelResource.PLAYER_DATA_DIR).resolve(entry.id() + ".dat");
++        this.ops = server.registryAccess().createSerializationContext(NbtOps.INSTANCE);
++        if (SpigotConfig.disablePlayerDataSaving || server.getPlayerList().getPlayer(entry.id()) != null) {
++            throw new IllegalStateException("Offline inventory unavailable");
++        }
++        try {
++            original = read(file);
++        } catch (IOException failure) {
++            throw new UncheckedIOException(failure);
++        }
++        if (NbtUtils.getDataVersion(original, -1) != ServerUtils.CURRENT_DATA_VERSION
++                || original.contains("UUID") && original.read("UUID", UUIDUtil.CODEC).filter(entry.id()::equals).isEmpty()) {
++            throw new IllegalArgumentException("Player data needs a normal login before editing");
++        }
++        inventory = SimulatePlayerInventory.of(original, server);
++        int rows = fun.bm.lophine.config.modules.function.ContainerExpansionConfig.enderchestRows;
++        enderChest = new SimpleContainer(rows >= 1 && rows <= 6 ? rows * 9 : 27);
++        loadSlots("Inventory", Inventory.INVENTORY_SIZE);
++        loadSlots("EnderItems", 54);
++        if (original.contains("equipment")) {
++            var equipment = net.minecraft.world.entity.EntityEquipment.CODEC.parse(ops, original.get("equipment")).getOrThrow();
++            Inventory.EQUIPMENT_SLOT_MAPPING.forEach((index, slot) -> {
++                if (!ItemStack.matches(inventory.getItem(index), equipment.get(slot))) {
++                    throw new IllegalArgumentException("Invalid equipment data");
++                }
++            });
++        }
+     }
+ 
+-    /**
+-     * @see PlayerList#placeNewPlayer(Connection, ServerPlayer, CommonListenerCookie)
+-     * @see net.minecraft.server.network.config.PrepareSpawnTask#start(Consumer)
+-     */
+-    @SuppressWarnings("deprecation")
+-    private void initFakePlayer(MinecraftServer server) {
+-        ProblemReporter.ScopedCollector logging = new ProblemReporter.ScopedCollector(CarpetOrgAddition.LOGGER);
+-        try (logging) {
+-            Optional<ValueInput> optional = server.getPlayerList()
+-                    .loadPlayerData(this.fabricPlayer.nameAndId())
+-                    .map(nbtCompound -> TagValueInput.create(logging, server.registryAccess(), nbtCompound));
+-            ServerPlayer.SavedPosition pos = optional
+-                    .flatMap(nbt -> nbt.read(ServerPlayer.SavedPosition.MAP_CODEC))
+-                    .orElse(ServerPlayer.SavedPosition.EMPTY);
+-            optional.ifPresent(input -> {
+-                this.fabricPlayer.load(input);
+-                ScopedValue.where(INIT_FABRIC_PLAYER, true).run(() -> this.fabricPlayer.loadAndSpawnParentVehicle(input));
+-            });
+-            ServerLevel world = server.getLevel(pos.dimension().orElse(Level.OVERWORLD));
+-            if (world != null) {
+-                // 设置玩家所在维度
+-                this.fabricPlayer.setServerLevel(world);
++    private static CompoundTag read(Path file) throws IOException {
++        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
++            throw new IOException("Missing or unsafe player data file");
++        }
++        return NbtIo.readCompressed(file, NbtAccounter.create(64L << 20));
++    }
++
++    private void loadSlots(String key, int size) {
++        if (!original.contains(key)) return;
++        boolean[] seen = new boolean[size];
++        for (Tag tag : original.getList(key).orElseThrow()) {
++            ItemStackWithSlot item = ItemStackWithSlot.CODEC.parse(ops, tag).getOrThrow();
++            if (!item.isValidInContainer(size) || seen[item.slot()]) {
++                throw new IllegalArgumentException("Invalid or duplicate " + key + " slot");
++            }
++            seen[item.slot()] = true;
++            if (key.equals("EnderItems")) {
++                // Leave rows hidden by the current server configuration untouched.
++                if (item.isValidInContainer(enderChest.getContainerSize())) {
++                    enderChest.getItems().set(item.slot(), item.stack());
++                }
++            } else if (!ItemStack.matches(inventory.getItem(item.slot()), item.stack())) {
++                throw new IllegalArgumentException("Invalid inventory data");
+             }
+         }
+     }
+ 
+-    public Inventory getInventory() {
+-        return this.fabricPlayer.getInventory();
++    public Container getInventory() {
++        return inventory;
+     }
+ 
+-    public PlayerEnderChestContainer getEnderChest() {
+-        return this.fabricPlayer.getEnderChestInventory();
++    public Container getEnderChest() {
++        return enderChest;
+     }
+ 
+     public void onOpen(ServerPlayer player) {
+-        this.viewers.add(player);
++        TickThread.ensureTickThread(player, "Open ORG offline inventory on viewer region");
++        if (closed || viewer != null && viewer != player) throw new IllegalStateException("View already used");
++        viewer = player;
++    }
++
++    public boolean valid(ServerPlayer player) {
++        return !closed && player == viewer && TickThread.isTickThreadFor(player)
++                && !player.isRemoved() && server.getPlayerList().getPlayer(entry.id()) == null;
+     }
+ 
+     public void onClose(ServerPlayer player) {
+-        this.viewers.remove(player);
+-        if (this.viewers.isEmpty()) {
+-            try {
+-                // 保存玩家数据
+-                PlayerList playerManager = this.server.getPlayerList();
+-                PlayerManagerAccessor accessor = (PlayerManagerAccessor) playerManager;
+-                accessor.savePlayerEntityData(this.fabricPlayer);
+-            } catch (RuntimeException e) {
+-                CarpetOrgAddition.LOGGER.error("Failed to save player data for {}", this.entry.name(), e);
+-            } finally {
+-                this.accessManager.removeAccessor(this.entry);
+-                this.accessManager.removeViewer(this.entry);
+-            }
++        if (viewer == player) {
++            viewer = null;
++            closed = true;
+         }
+     }
+ 
+     public NameAndId getPlayerConfigEntry() {
+-        return this.entry;
++        return entry;
++    }
++
++    // Compare and commit only slots affected by this click. Preserve every unrelated tag verbatim.
++    boolean commit(ServerPlayer player, Container target, ItemStack[] before) {
++        if (!valid(player) || SpigotConfig.disablePlayerDataSaving) return false;
++        boolean chest = target == enderChest;
++        if (!chest && target != inventory) return false;
++        CompoundTag next = null;
++        for (int i = 0; i < before.length; ++i) {
++            ItemStack stack = target.getItem(i);
++            if (ItemStack.matches(before[i], stack)) continue;
++            if (next == null) next = original.copy();
++            if (!chest && i >= Inventory.INVENTORY_SIZE) {
++                String name = Inventory.EQUIPMENT_SLOT_MAPPING.get(i).getSerializedName();
++                CompoundTag equipment = next.getCompoundOrEmpty("equipment");
++                if (stack.isEmpty()) {
++                    equipment.remove(name);
++                } else {
++                    Tag tag = ItemStack.CODEC.encodeStart(ops, stack).getOrThrow();
++                    if (!ItemStack.matches(stack, ItemStack.CODEC.parse(ops, tag).getOrThrow())) return false;
++                    equipment.put(name, tag);
++                }
++                if (equipment.isEmpty()) next.remove("equipment");
++                else next.put("equipment", equipment);
++            } else {
++                String key = chest ? "EnderItems" : "Inventory";
++                ListTag list = next.getListOrEmpty(key);
++                int index = i;
++                list.removeIf(tag -> Byte.toUnsignedInt(((CompoundTag) tag).getByteOr("Slot", (byte) 0)) == index);
++                if (!stack.isEmpty()) {
++                    Tag tag = ItemStackWithSlot.CODEC.encodeStart(ops, new ItemStackWithSlot(i, stack)).getOrThrow();
++                    if (!ItemStack.matches(stack, ItemStackWithSlot.CODEC.parse(ops, tag).getOrThrow().stack())) return false;
++                    list.add(tag);
++                }
++                next.put(key, list);
++            }
++        }
++        if (next == null) return true;
++
++        // Use the same UUID/name reservation as Carpet admission, only for the write window.
++        PlayerList players = server.getPlayerList();
++        Connection lease = new Connection(PacketFlow.SERVERBOUND);
++        if (!((FakePlayerAdmission) players).carpet$reserveSyntheticLogin(entry.name(), entry.id(), lease)) return false;
++        try {
++            if (!original.equals(read(file))) return false;
++            Path temp = Files.createTempFile(file.getParent(), entry.id() + "-", ".tmp");
++            try {
++                NbtIo.writeCompressed(next, temp);
++                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
++            } catch (IOException | RuntimeException failure) {
++                Files.deleteIfExists(temp);
++                throw failure;
++            }
++            original = next;
++            return true;
++        } catch (IOException failure) {
++            CarpetOrgAddition.LOGGER.warn("Cannot write offline inventory for {}", entry.id(), failure);
++            return false;
++        } finally {
++            players.removeConnection(entry.name(), entry.id(), lease);
++        }
+     }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/OfflinePlayerInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/OfflinePlayerInventory.java
+index 013d6f94c5a6194d5accd44e297fa7615fdd9496..579c67a93517dd48da0ffe715a9967b775b57b53 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/OfflinePlayerInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/OfflinePlayerInventory.java
+@@ -8,6 +8,11 @@ import net.minecraft.server.level.ServerPlayer;
+ import net.minecraft.world.Container;
+ import net.minecraft.world.entity.ContainerUser;
+ import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.inventory.AbstractContainerMenu;
++import net.minecraft.world.inventory.ContainerInput;
++import net.minecraft.world.item.ItemStack;
++import java.util.Map;
++import java.util.HashMap;
+ import org.jspecify.annotations.NullMarked;
+ 
+ @NullMarked
+@@ -30,7 +35,7 @@ public class OfflinePlayerInventory extends AbstractCustomSizeInventory {
+ 
+     @Override
+     public boolean stillValid(Player player) {
+-        return true;
++        return player instanceof ServerPlayer viewer && accessor.valid(viewer);
+     }
+ 
+     @Override
+@@ -63,4 +68,78 @@ public class OfflinePlayerInventory extends AbstractCustomSizeInventory {
+     public void setShowLog(boolean showLog) {
+         this.showLog = showLog;
+     }
++
++    // Keep cursor, viewer and target in one transaction. Reject actions with irreversible world side effects.
++    public void click(AbstractContainerMenu menu, Player actor, int slot, int button, ContainerInput input, Runnable action) {
++        if (!(actor instanceof ServerPlayer player) || !accessor.valid(player)) return;
++        if (input == ContainerInput.SWAP && (button < 0 || button > 8 && button != 40)
++                || input == ContainerInput.THROW || input == ContainerInput.CLONE
++                || slot == -999 && (input == ContainerInput.PICKUP || input == ContainerInput.QUICK_MOVE)
++                || input == ContainerInput.SWAP && slot >= 0 && slot < menu.slots.size()
++                && menu.slots.get(slot).hasItem()
++                && player.getInventory().getItem(button).getCount() > menu.slots.get(slot).getMaxStackSize(player.getInventory().getItem(button))) {
++            menu.sendAllDataToRemote();
++            return;
++        }
++        Container target = getInventory();
++        Container viewer = player.getInventory();
++        ItemStack[] before = snapshot(target);
++        ItemStack[] carriedByPlayer = snapshot(viewer);
++        ItemStack cursor = menu.getCarried().copy();
++        boolean committed = false;
++        try {
++            action.run();
++            if (menu != player.containerMenu) return;
++            Map<StackKey, Integer> balance = new HashMap<>();
++            account(balance, cursor, menu.getCarried());
++            account(balance, before, target);
++            account(balance, carriedByPlayer, viewer);
++            if (balance.values().stream().anyMatch(count -> count != 0)) return;
++            committed = accessor.commit(player, target, before);
++        } catch (RuntimeException failure) {
++            CarpetOrgAddition.LOGGER.warn("Failed offline inventory transaction for {}", accessor.getPlayerConfigEntry().id(), failure);
++        } finally {
++            if (!committed) {
++                restore(target, before);
++                restore(viewer, carriedByPlayer);
++                menu.setCarried(cursor);
++                accessor.onClose(player);
++                menu.sendAllDataToRemote();
++            }
++        }
++    }
++
++    private static ItemStack[] snapshot(Container container) {
++        ItemStack[] items = new ItemStack[container.getContainerSize()];
++        for (int i = 0; i < items.length; ++i) items[i] = container.getItem(i).copy();
++        return items;
++    }
++
++    private static void restore(Container container, ItemStack[] items) {
++        for (int i = 0; i < items.length; ++i) {
++            if (!ItemStack.matches(items[i], container.getItem(i))) container.setItem(i, items[i]);
++        }
++    }
++
++    private static void account(Map<StackKey, Integer> balance, ItemStack[] before, Container after) {
++        for (int i = 0; i < before.length; ++i) account(balance, before[i], after.getItem(i));
++    }
++
++    private static void account(Map<StackKey, Integer> balance, ItemStack before, ItemStack after) {
++        if (ItemStack.matches(before, after)) return;
++        if (!before.isEmpty()) balance.merge(new StackKey(before), before.getCount(), Integer::sum);
++        if (!after.isEmpty()) balance.merge(new StackKey(after), -after.getCount(), Integer::sum);
++    }
++
++    private record StackKey(ItemStack stack) {
++        @Override
++        public boolean equals(Object other) {
++            return other instanceof StackKey key && ItemStack.isSameItemSameComponents(stack, key.stack);
++        }
++
++        @Override
++        public int hashCode() {
++            return ItemStack.hashItemAndComponents(stack);
++        }
++    }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerInventoryAccessor.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerInventoryAccessor.java
+index 0550631172a7d0025c3e359b8204744d3d37b399..9060bd4f6b6465920a683440473827d6784e1950 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerInventoryAccessor.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerInventoryAccessor.java
+@@ -20,6 +20,8 @@ import net.minecraft.world.entity.player.Inventory;
+ import net.minecraft.world.entity.player.Player;
+ import net.minecraft.world.inventory.AbstractContainerMenu;
+ import net.minecraft.world.inventory.ChestMenu;
++import net.minecraft.world.inventory.ContainerInput;
++import net.minecraft.world.inventory.MenuType;
+ import net.minecraft.world.inventory.MenuConstructor;
+ import org.jspecify.annotations.NullMarked;
+ 
+@@ -53,15 +55,37 @@ public class PlayerInventoryAccessor {
+         ServerPlayer interviewee = server.getPlayerList().getPlayer(gameProfile.id());
+         if (interviewee == null) {
+             FabricPlayerAccessManager accessManager = ServerComponentCoordinator.of(server).getAccessManager();
+-            FabricPlayerAccessor accessor = accessManager.getOrCreate(gameProfile);
+             Component name = LocalizationKeys.Operation.OFFLINE_PLAYER_NAME.translate(gameProfile.name());
+             this.displayName = new TextJoiner()
+                     .append(TextBuilder.ofPlayerAvatar(gameProfile.id()).setColor(ChatFormatting.WHITE).build())
+                     .append(" ")
+                     .append(name)
+                     .join();
+-            this.inventory = (containerId, inventory, _) -> new OfflinePlayerInventoryScreenHandler(containerId, inventory, new OfflinePlayerInventory(accessor));
+-            this.enderChest = (containerId, inventory, _) -> ChestMenu.threeRows(containerId, inventory, new OfflinePlayerEnderChestInventory(accessor));
++            this.inventory = (containerId, inventory, _) -> new OfflinePlayerInventoryScreenHandler(containerId, inventory,
++                    new OfflinePlayerInventory(accessManager.getOrCreate(gameProfile)));
++            this.enderChest = (containerId, inventory, _) -> {
++                OfflinePlayerEnderChestInventory chest = new OfflinePlayerEnderChestInventory(accessManager.getOrCreate(gameProfile));
++                int rows = chest.getContainerSize() / 9;
++                MenuType<?> menuType = switch (rows) {
++                    case 1 -> MenuType.GENERIC_9x1;
++                    case 2 -> MenuType.GENERIC_9x2;
++                    case 3 -> MenuType.GENERIC_9x3;
++                    case 4 -> MenuType.GENERIC_9x4;
++                    case 5 -> MenuType.GENERIC_9x5;
++                    default -> MenuType.GENERIC_9x6;
++                };
++                return new ChestMenu(menuType, containerId, inventory, chest, rows) {
++                    @Override
++                    public boolean stillValid(Player player) {
++                        return chest.stillValid(player);
++                    }
++
++                    @Override
++                    public void clicked(int slot, int button, ContainerInput input, Player player) {
++                        chest.click(this, player, slot, button, input, () -> super.clicked(slot, button, input, player));
++                    }
++                };
++            };
+         } else {
+             this.displayName = new TextJoiner()
+                     .append(TextBuilder.ofPlayerAvatar(interviewee).setColor(ChatFormatting.WHITE).build())
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/screen/AbstractPlayerInventoryScreenHandler.java b/src/main/java/boat/carpetorgaddition/wheel/screen/AbstractPlayerInventoryScreenHandler.java
+index 98b0b820644d2e7d313e0e43842b88818ad62301..a1015c6ae1682e17da88e5e691be82e4c709aac8 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/screen/AbstractPlayerInventoryScreenHandler.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/screen/AbstractPlayerInventoryScreenHandler.java
+@@ -5,7 +5,6 @@ import org.bukkit.craftbukkit.inventory.CraftInventoryView;
+ import org.bukkit.inventory.InventoryView;
+ 
+ 
+-import boat.carpetorgaddition.mixin.accessor.HorseScreenHandlerAccessor;
+ import boat.carpetorgaddition.util.MathUtils;
+ import boat.carpetorgaddition.wheel.DisabledSlot;
+ import boat.carpetorgaddition.wheel.inventory.AbstractCustomSizeInventory;
+@@ -41,8 +40,8 @@ public abstract class AbstractPlayerInventoryScreenHandler<T extends Container>
+             38, InventoryMenu.EMPTY_ARMOR_SLOT_LEGGINGS,
+             39, InventoryMenu.EMPTY_ARMOR_SLOT_BOOTS,
+             40, InventoryMenu.EMPTY_ARMOR_SLOT_SHIELD,
+-            41, HorseScreenHandlerAccessor.getEmptyHorseArmorSlotTexture(),
+-            42, HorseScreenHandlerAccessor.getEmptySaddleSlotTexture()
++            41, Identifier.withDefaultNamespace("container/slot/horse_armor"),
++            42, Identifier.withDefaultNamespace("container/slot/saddle")
+     );
+ 
+     /**
+@@ -82,7 +81,7 @@ public abstract class AbstractPlayerInventoryScreenHandler<T extends Container>
+                     this.addSlot(new DisabledSlot(this.inventory, index, 8 + j * 18, 18 + i * 18));
+                 } else {
+                     // 添加普通槽位
+-                    this.addSlot(new Slot(this.inventory, getIndex(index), 8 + j * 18, 18 + i * 18));
++                    this.addSlot(createInventorySlot(getIndex(index), 8 + j * 18, 18 + i * 18));
+                 }
+                 index++;
+             }
+@@ -176,6 +175,10 @@ public abstract class AbstractPlayerInventoryScreenHandler<T extends Container>
+         return ScopedValue.where(QUICK_MOVING_ITEM, true).call(() -> !screenHandler.moveItemStackTo(stack, startIndex, endIndex, fromLast));
+     }
+ 
++    protected Slot createInventorySlot(int index, int x, int y) {
++        return new Slot(this.inventory, index, x, y);
++    }
++
+     @Override
+     public int from() {
+         return 43;
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/screen/OfflinePlayerInventoryScreenHandler.java b/src/main/java/boat/carpetorgaddition/wheel/screen/OfflinePlayerInventoryScreenHandler.java
+index fcac92b6f2203e514eb6db205270f4a8244641aa..db725e6960aa3354b3d9a50240f6431dce5ee94a 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/screen/OfflinePlayerInventoryScreenHandler.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/screen/OfflinePlayerInventoryScreenHandler.java
+@@ -5,13 +5,46 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ import boat.carpetorgaddition.wheel.inventory.OfflinePlayerInventory;
+ import net.minecraft.world.entity.player.Inventory;
+ import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.inventory.ContainerInput;
++import net.minecraft.world.inventory.Slot;
++import net.minecraft.world.item.ItemStack;
+ import org.jspecify.annotations.NonNull;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ public class OfflinePlayerInventoryScreenHandler extends AbstractPlayerInventoryScreenHandler<OfflinePlayerInventory> {
+     public OfflinePlayerInventoryScreenHandler(int syncId, Inventory playerInventory, OfflinePlayerInventory inventory) {
+         super(syncId, playerInventory, inventory);
+-        this.inventory.startOpen(playerInventory.player);
++        this.viewer = playerInventory.player;
++    }
++
++    private final Player viewer;
++
++    @Override
++    public void startOpen() {
++        this.inventory.startOpen(viewer);
++    }
++
++    @Override
++    protected Slot createInventorySlot(int storageIndex, int x, int y) {
++        if (storageIndex < Inventory.INVENTORY_SIZE || storageIndex == Inventory.SLOT_OFFHAND) {
++            return super.createInventorySlot(storageIndex, x, y);
++        }
++        return new Slot(this.inventory, storageIndex, x, y) {
++            @Override
++            public int getMaxStackSize() {
++                return 1;
++            }
++
++            @Override
++            public boolean mayPlace(ItemStack stack) {
++                return storageIndex < Inventory.SLOT_OFFHAND && viewer.isEquippableInSlot(stack, Inventory.EQUIPMENT_SLOT_MAPPING.get(storageIndex));
++            }
++        };
++    }
++
++    @Override
++    public void clicked(int slot, int button, ContainerInput input, Player player) {
++        inventory.click(this, player, slot, button, input, () -> super.clicked(slot, button, input, player));
+     }
+ 
+     @Override
+@@ -22,6 +55,6 @@ public class OfflinePlayerInventoryScreenHandler extends AbstractPlayerInventory
+ 
+     @Override
+     public boolean stillValid(@NonNull Player player) {
+-        return true;
++        return inventory.stillValid(player);
+     }
+ }
