@@ -1,0 +1,655 @@
+diff --git a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionExtension.java b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionExtension.java
+index adbb5d028e5af2ac07254c722e527d1832d23708..d4bce8ba3231bcc0e00beb5bce7116d6543fbcd8 100644
+--- a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionExtension.java
++++ b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionExtension.java
+@@ -41,7 +41,37 @@ import java.util.Map;
+ @ExtendModule(module = "carpet", part = "org")
+ public final class CarpetOrgAdditionExtension implements CarpetExtension {
+     private static final CarpetOrgAdditionExtension INSTANCE = new CarpetOrgAdditionExtension();
+-    private boolean settingsLoaded = false;
++    private volatile boolean settingsLoaded = false;
++
++    // Only opt in to callbacks that do not tick players or worlds on Folia's global thread.
++    @ExtendModule(module = "carpet", part = "org")
++    public static final class Commands implements CarpetExtension {
++        @Override
++        public void onGameStarted() {
++            INSTANCE.onGameStarted();
++        }
++
++        @Override
++        public Map<String, String> canHasTranslations(String lang) {
++            return INSTANCE.canHasTranslations(lang);
++        }
++
++        @Override
++        public void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext access) {
++            INSTANCE.registerCommands(dispatcher, access);
++        }
++
++        @Override
++        public void onServerLoadedWorlds(MinecraftServer server) {
++            PermissionManager.load(server);
++        }
++
++        @Override
++        public void onServerClosed(MinecraftServer server) {
++            PermissionManager.reset();
++            GameProfileCache.getInstance().save();
++        }
++    }
+ 
+     private CarpetOrgAdditionExtension() {
+     }
+diff --git a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+index 3e142ebf16d1de15bb73e713d14a7024cfe2b641..9a8cfeb1b5ce556e4f359ff99b8cc38b846d2205 100644
+--- a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
++++ b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+@@ -1088,7 +1088,12 @@ public class CarpetOrgAdditionSettings {
+     public static void register() {
+         int count = 0;
+         SettingsManager settingManager = CarpetOrgAdditionExtension.getSettingManager();
++        // Only publish rules for the command paths installed by this module.
++        Set<String> supported = Set.of(COMMAND_FINDER.getKey(), COMMAND_XP_TRANSFER.getKey(),
++                COMMAND_KILL_ME.getKey(), COMMAND_RULE_SEARCH.getKey(),
++                PLAYER_COMMAND_OPEN_PLAYER_INVENTORY.getKey(), PLAYER_COMMAND_OPEN_PLAYER_INVENTORY_OPTION.getKey());
+         for (RuleContext<?> context : RULES) {
++            if (!supported.contains(context.rule().name())) continue;
+             if (context.shouldRegister()) {
+                 CarpetRule<?> rule = context.rule();
+                 try {
+diff --git a/src/main/java/boat/carpetorgaddition/command/CommandRegister.java b/src/main/java/boat/carpetorgaddition/command/CommandRegister.java
+index b03c21555263fa638ecdc7933fd683b077ca8a60..222afd8b177ff59c4f97a86bfe7becc4d79028ed 100644
+--- a/src/main/java/boat/carpetorgaddition/command/CommandRegister.java
++++ b/src/main/java/boat/carpetorgaddition/command/CommandRegister.java
+@@ -6,40 +6,20 @@ import com.mojang.brigadier.CommandDispatcher;
+ import net.minecraft.commands.CommandBuildContext;
+ import net.minecraft.commands.CommandSourceStack;
+ 
+-import java.util.HashMap;
++import java.util.concurrent.ConcurrentHashMap;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ public class CommandRegister {
+-    private static final HashMap<Class<? extends AbstractServerCommand>, AbstractServerCommand> commands = new HashMap<>();
++    private static final ConcurrentHashMap<Class<? extends AbstractServerCommand>, AbstractServerCommand> commands = new ConcurrentHashMap<>();
+ 
+     // 注册Carpet命令
+     public static void register(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext access) {
+-        // 物品分身命令
+-        register(new ItemShadowingCommand(dispatcher, access));
+-        // 苦力怕音效命令
+-        register(new CreeperCommand(dispatcher, access));
+-        // 经验转移命令
++        // Only expose commands with an owner-safe execution path on Folia.
+         register(new XpTransferCommand(dispatcher, access));
+-        // 生存旁观切换命令
+-        register(new SpectatorCommand(dispatcher, access));
+-        // 查找器命令
+         register(new FinderCommand(dispatcher, access));
+-        // 自杀命令
+         register(new KillMeCommand(dispatcher, access));
+-        // 路径点管理器命令
+-        register(new LocationsCommand(dispatcher, access));
+-        // 假玩家动作命令
+-        register(new PlayerActionCommand(dispatcher, access));
+-        // 规则搜索命令
+         register(new RuleSearchCommand(dispatcher, access));
+-        // 玩家管理器命令
+-        register(new PlayerManagerCommand(dispatcher, access));
+-        // 导航器命令
+-        register(new NavigatorCommand(dispatcher, access));
+-        // 快递命令
+-        register(new MailCommand(dispatcher, access));
+         register(new OrangeCommand(dispatcher, access));
+-        register(new RuntimeCommand(dispatcher, access));
+     }
+ 
+     private static <T extends AbstractServerCommand> void register(T command) {
+diff --git a/src/main/java/boat/carpetorgaddition/command/FinderCommand.java b/src/main/java/boat/carpetorgaddition/command/FinderCommand.java
+index e3c70f5d6e6625218143dc13ff4013dd1652b273..f646ee8b1c6dc37ecc9153f384c049110a96bbc7 100644
+--- a/src/main/java/boat/carpetorgaddition/command/FinderCommand.java
++++ b/src/main/java/boat/carpetorgaddition/command/FinderCommand.java
+@@ -1,10 +1,11 @@
+ package boat.carpetorgaddition.command;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionConstants;
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
+-import boat.carpetorgaddition.periodic.ServerComponentCoordinator;
++import java.util.concurrent.ConcurrentHashMap;
+ import boat.carpetorgaddition.periodic.task.ServerTask;
+ import boat.carpetorgaddition.periodic.task.ServerTaskManager;
+ import boat.carpetorgaddition.periodic.task.search.*;
+@@ -115,7 +116,7 @@ public class FinderCommand extends AbstractServerCommand {
+                                                         .then(Commands.argument("to", BlockPosArgument.blockPos())
+                                                                 .executes(this::areaItemFinder))))
+                                         .then(Commands.literal("offline_player")
+-                                                .requires(PermissionManager.register(FINDER_ITEM_FROM_OFFLINE_PLAYER, PermissionLevel.PASS))
++                                                .requires(PermissionManager.register(FINDER_ITEM_FROM_OFFLINE_PLAYER, PermissionLevel.OPS))
+                                                 .executes(this::searchItemFromOfflinePlayer)))))
+                 .then(Commands.literal("trade")
+                         .requires(PermissionManager.register("finder.trade", PermissionLevel.PASS))
+@@ -166,8 +167,7 @@ public class FinderCommand extends AbstractServerCommand {
+         this.checkBoxSize(traverser);
+         CommandSourceStack source = context.getSource();
+         ItemSearchTask task = new ItemSearchTask(world, predicate, traverser, source, player);
+-        MinecraftServer server = ServerUtils.getServer(source);
+-        ServerComponentCoordinator.of(server).getServerTaskManager().addTask(task, player);
++        submit(player, task, traverser);
+         return 1;
+     }
+ 
+@@ -186,8 +186,7 @@ public class FinderCommand extends AbstractServerCommand {
+         this.checkBoxSize(traverser);
+         CommandSourceStack source = context.getSource();
+         ItemSearchTask task = new ItemSearchTask(world, predicate, traverser, source, player);
+-        MinecraftServer server = ServerUtils.getServer(source);
+-        ServerComponentCoordinator.of(server).getServerTaskManager().addTask(task, player);
++        submit(player, task, traverser);
+         return 1;
+     }
+ 
+@@ -199,8 +198,7 @@ public class FinderCommand extends AbstractServerCommand {
+         ItemStackPredicate predicate = ItemStackPredicate.of(context, "itemStack");
+         CommandSourceStack source = context.getSource();
+         ServerTask task = new OfflinePlayerInventorySearchTask(source, predicate, player);
+-        MinecraftServer server = ServerUtils.getServer(source);
+-        ServerComponentCoordinator.of(server).getServerTaskManager().addTask(task, player);
++        submit(player, task, null);
+         return 1;
+     }
+ 
+@@ -218,8 +216,7 @@ public class FinderCommand extends AbstractServerCommand {
+         this.checkBoxSize(traverser);
+         CommandSourceStack source = context.getSource();
+         BlockSearchTask task = new BlockSearchTask(world, sourceBlockPos, traverser, source, predicate, player);
+-        MinecraftServer server = ServerUtils.getServer(source);
+-        ServerComponentCoordinator.of(server).getServerTaskManager().addTask(task, player);
++        submit(player, task, traverser);
+         return 1;
+     }
+ 
+@@ -239,8 +236,7 @@ public class FinderCommand extends AbstractServerCommand {
+         this.checkBoxSize(traverser);
+         CommandSourceStack source = context.getSource();
+         BlockSearchTask task = new BlockSearchTask(world, sourceBlockPos, traverser, source, predicate, player);
+-        MinecraftServer server = ServerUtils.getServer(source);
+-        ServerComponentCoordinator.of(server).getServerTaskManager().addTask(task, player);
++        submit(player, task, traverser);
+         return 1;
+     }
+ 
+@@ -258,8 +254,7 @@ public class FinderCommand extends AbstractServerCommand {
+         // 添加查找任务
+         CommandSourceStack source = context.getSource();
+         BlockSearchTask task = new BlockSearchTask(ServerUtils.getWorld(player), player.blockPosition(), traverser, source, predicate, player);
+-        MinecraftServer server = ServerUtils.getServer(source);
+-        ServerComponentCoordinator.of(server).getServerTaskManager().addTask(task, player);
++        submit(player, task, traverser);
+         return 1;
+     }
+ 
+@@ -280,8 +275,7 @@ public class FinderCommand extends AbstractServerCommand {
+         CommandSourceStack source = context.getSource();
+         TradeItemSearchTask task = new TradeItemSearchTask(world, traverser.toBox(), sourcePos, predicate, source, player);
+         // 向任务管理器添加任务
+-        MinecraftServer server = ServerUtils.getServer(source);
+-        ServerComponentCoordinator.of(server).getServerTaskManager().addTask(task, player);
++        submit(player, task, traverser);
+         return 1;
+     }
+ 
+@@ -304,7 +298,7 @@ public class FinderCommand extends AbstractServerCommand {
+         this.checkBoxSize(traverser);
+         TradeEnchantedBookSearchTask task = new TradeEnchantedBookSearchTask(world, traverser.toBox(), sourcePos, source, predicate, player);
+         // 向任务管理器添加任务
+-        ServerComponentCoordinator.of(server).getServerTaskManager().addTask(task, player);
++        submit(player, task, traverser);
+         return 1;
+     }
+ 
+@@ -313,16 +307,62 @@ public class FinderCommand extends AbstractServerCommand {
+         ServerPlayer player = CommandUtils.getSourcePlayer(source);
+         MinecraftServer server = ServerUtils.getServer(player);
+         OfflinePlayerExperienceSearchTask task = new OfflinePlayerExperienceSearchTask(source, player);
+-        ServerComponentCoordinator.of(server).getServerTaskManager().addTask(task, player);
++        submit(player, task, null);
+         return 1;
+     }
+ 
++    // Each player drives only their own search on their current Folia region.
++    private final ConcurrentHashMap<ServerPlayer, ServerTaskManager> searches = new ConcurrentHashMap<>();
++
++    private void submit(ServerPlayer player, ServerTask task, WorldTraverser<?> area) throws CommandSyntaxException {
++        ServerLevel world = player.level();
++        if (!ownsArea(world, area)) throw CommandUtils.createException(net.minecraft.network.chat.Component.translatable("argument.pos.unloaded"));
++        ServerTaskManager manager = new ServerTaskManager();
++        if (searches.putIfAbsent(player, manager) != null) {
++            throw CommandUtils.createException(boat.carpetorgaddition.wheel.text.LocalizationKeys.Operation.WAIT_LAST.translate());
++        }
++        boolean scheduled = false;
++        try {
++            manager.addTask(task, player);
++            scheduled = schedule(player, world, area, manager);
++        } finally {
++            if (!scheduled) searches.remove(player, manager);
++        }
++    }
++
++    private boolean schedule(ServerPlayer player, ServerLevel world, WorldTraverser<?> area, ServerTaskManager manager) {
++        return player.getBukkitEntity().taskScheduler.schedule(entity -> {
++            boolean scheduled = false;
++            try {
++                if (entity != player || player.isRemoved() || player.level() != world || !ownsArea(world, area)) return;
++                manager.tick(world.getServer().tickRateManager());
++                if (manager.stream().findAny().isPresent()) scheduled = schedule(player, world, area, manager);
++            } finally {
++                if (!scheduled) searches.remove(player, manager);
++            }
++        }, retired -> searches.remove(player, manager), 1L);
++    }
++
++    private static boolean ownsArea(ServerLevel world, WorldTraverser<?> area) {
++        if (area == null) return true;
++        BlockPos min = area.getMinBlockPos();
++        BlockPos max = area.getMaxBlockPos();
++        int radius = Math.max(max.getX() - min.getX(), max.getZ() - min.getZ()) / 2 + 3;
++        BlockPos center = new BlockPos((min.getX() + max.getX()) >> 1, min.getY(), (min.getZ() + max.getZ()) >> 1);
++        if (!TickThread.isTickThreadFor(world, center, radius)) return false;
++        for (int x = min.getX() >> 4; x <= (max.getX() >> 4); x++) {
++            for (int z = min.getZ() >> 4; z <= (max.getZ() >> 4); z++) {
++                if (world.getChunkIfLoaded(x, z) == null) return false;
++            }
++        }
++        return true;
++    }
++
+     private int stop(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+         CommandSourceStack source = context.getSource();
+         ServerPlayer player = CommandUtils.getSourcePlayer(source);
+-        MinecraftServer server = ServerUtils.getServer(player);
+-        ServerComponentCoordinator coordinator = ServerComponentCoordinator.of(server);
+-        ServerTaskManager taskManager = coordinator.getServerTaskManager();
++        ServerTaskManager taskManager = searches.get(player);
++        if (taskManager == null) throw CommandUtils.createException(KEY.then("not_canceled").translate());
+         ServerSearchTask task = taskManager.getServerTask(ServerSearchTask.ofIdentityKey(player), ServerSearchTask.class)
+                 .orElseThrow(() -> CommandUtils.createException(KEY.then("not_canceled").translate()));
+         task.cancel();
+diff --git a/src/main/java/boat/carpetorgaddition/command/OrangeCommand.java b/src/main/java/boat/carpetorgaddition/command/OrangeCommand.java
+index 448363843e194f2e78084c203d5af4a2085da615..babbd2699b8c5e93836c1022594954c53866759a 100644
+--- a/src/main/java/boat/carpetorgaddition/command/OrangeCommand.java
++++ b/src/main/java/boat/carpetorgaddition/command/OrangeCommand.java
+@@ -62,16 +62,7 @@ public class OrangeCommand extends AbstractServerCommand {
+                                         .suggests((_, builder) -> SharedSuggestionProvider.suggest(PermissionLevel.listPermission(), builder))
+                                         .executes(this::setLevel))))
+                 .then(Commands.literal("version")
+-                        .executes(this::version))
+-                .then(Commands.literal("ruleself")
+-                        .then(Commands.argument(CommandUtils.PLAYER, EntityArgument.player())
+-                                .then(Commands.argument("rule", StringArgumentType.string())
+-                                        .suggests(suggestRule())
+-                                        .executes(this::infoRuleSelf)
+-                                        .then(Commands.argument("value", BoolArgumentType.bool())
+-                                                .executes(this::setRuleSelf)))))
+-                .then(Commands.literal("dialog")
+-                        .executes(this::openDialog)));
++                        .executes(this::version)));
+     }
+ 
+     private @NonNull SuggestionProvider<CommandSourceStack> suggestRule() {
+@@ -107,12 +98,11 @@ public class OrangeCommand extends AbstractServerCommand {
+         } catch (IllegalArgumentException e) {
+             throw CommandUtils.createException(key.then("invalid_value").translate(), e);
+         }
+-        permission.setLevel(level);
+         MinecraftServer server = context.getSource().getServer();
+         // 向服务器所有玩家发送命令树
+-        CommandHelper.notifyPlayersCommandsChanged(server);
+         try {
+-            PermissionManager.save(server);
++            PermissionManager.update(server, permission, level);
++            CommandHelper.notifyPlayersCommandsChanged(server);
+         } catch (IOException e) {
+             throw CommandUtils.createIOErrorException(e);
+         }
+diff --git a/src/main/java/boat/carpetorgaddition/command/PlayerCommandExtension.java b/src/main/java/boat/carpetorgaddition/command/PlayerCommandExtension.java
+index 44919936676ce96c0e713d3c1c805cb41cc45bd0..b2c983640a9a61212e78dad5dd6dbf491d635d23 100644
+--- a/src/main/java/boat/carpetorgaddition/command/PlayerCommandExtension.java
++++ b/src/main/java/boat/carpetorgaddition/command/PlayerCommandExtension.java
+@@ -1,4 +1,5 @@
+ package boat.carpetorgaddition.command;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+@@ -41,16 +42,7 @@ public class PlayerCommandExtension {
+                         .executes(context -> openInventory(context, PlayerInventoryType.INVENTORY)))
+                 .then(Commands.literal("enderChest")
+                         .requires(OpenPlayerInventoryCommandOption::isEnable)
+-                        .executes(context -> openInventory(context, PlayerInventoryType.ENDER_CHEST)))
+-                .then(Commands.literal("teleport")
+-                        .requires(source -> CarpetOrgAdditionSettings.PLAYER_COMMAND_TELEPORT_FAKE_PLAYER.value().hasPermission(source))
+-                        .executes(PlayerCommandExtension::fakePlayerTeleport))
+-                .then(Commands.literal("mannequin")
+-                        .requires(source -> CarpetOrgAdditionSettings.PLAYER_COMMAND_SUMMON_MANNEQUIN.value().hasPermission(source))
+-                        .executes(PlayerCommandExtension::summonMannequin))
+-                .then(Commands.literal("esc")
+-                        .requires(_ -> CarpetOrgAdditionSettings.PLAYER_COMMAND_CLOSE_SCREEN.value())
+-                        .executes(PlayerCommandExtension::closeScreen));
++                        .executes(context -> openInventory(context, PlayerInventoryType.ENDER_CHEST)));
+     }
+ 
+     private static int openInventory(CommandContext<CommandSourceStack> context, PlayerInventoryType type) throws CommandSyntaxException {
+@@ -59,12 +51,27 @@ public class PlayerCommandExtension {
+         String name = getPlayerName(context);
+         MinecraftServer server = source.getServer();
+         ServerPlayer interviewee = getPlayerNullable(name, server);
+-        PlayerInventoryAccessor accessor = (interviewee == null ? new WithCheckPlayerInventoryAccessor(server, name, visitor) : new WithCheckPlayerInventoryAccessor(interviewee, visitor));
+-        return openInventory(visitor, type, accessor);
++        if (interviewee != null) {
++            CommandUtils.requireOwner(interviewee);
++            if (interviewee instanceof EntityPlayerMPFake fake && type == PlayerInventoryType.INVENTORY) {
++                return fun.bm.lophine.carpet.org.FakePlayerInventoryMenu.open(visitor, fake) ? 1 : 0;
++            }
++            if (interviewee != visitor && !(interviewee instanceof EntityPlayerMPFake)) {
++                throw CommandUtils.createException(INVENTORY.then("permission").translate());
++            }
++            if (type == PlayerInventoryType.INVENTORY) throw CommandUtils.createPlayerNotFoundException();
++            return openInventory(visitor, type, new WithCheckPlayerInventoryAccessor(interviewee, visitor));
++        }
++        try {
++            return openInventory(visitor, type, new WithCheckPlayerInventoryAccessor(server, name, visitor));
++        } catch (java.io.UncheckedIOException | IllegalArgumentException | IllegalStateException unavailable) {
++            throw createNoFileFoundException();
++        }
+     }
+ 
+     @NullMarked
+     public static int openInventory(ServerPlayer player, PlayerInventoryType type, PlayerInventoryAccessor accessor) throws CommandSyntaxException {
++        if (!TickThread.isTickThreadFor(player)) throw CommandUtils.createPlayerNotFoundException();
+         CarpetOrgAdditionSettings.PLAYER_COMMAND_OPEN_PLAYER_INVENTORY_OPTION.value().checkPermission(player, accessor.getGameProfile());
+         PlayerUtils.openScreenHandler(
+                 player,
+diff --git a/src/main/java/boat/carpetorgaddition/command/XpTransferCommand.java b/src/main/java/boat/carpetorgaddition/command/XpTransferCommand.java
+index 7ffed07863de068c7ba1d3977c430a63cf9cd439..43aeaf51ca0a6bb595effeb12656f651062af7cb 100644
+--- a/src/main/java/boat/carpetorgaddition/command/XpTransferCommand.java
++++ b/src/main/java/boat/carpetorgaddition/command/XpTransferCommand.java
+@@ -249,12 +249,12 @@ public class XpTransferCommand extends AbstractServerCommand {
+ 
+     // 获取要输出经验的玩家
+     private ServerPlayer getFromPlayer(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+-        return EntityArgument.getPlayer(context, "from");
++        return CommandUtils.requireOwner(EntityArgument.getPlayer(context, "from"));
+     }
+ 
+     // 获取要输入经验的玩家
+     private ServerPlayer getToPlayer(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+-        return EntityArgument.getPlayer(context, "to");
++        return CommandUtils.requireOwner(EntityArgument.getPlayer(context, "to"));
+     }
+ 
+     // 记录日志
+@@ -498,7 +498,7 @@ public class XpTransferCommand extends AbstractServerCommand {
+                 else {
+                     totalExp = (int) (2.5 * level * level - 40.5 * level + 360);
+                 }
+-                return BigInteger.valueOf(totalExp);
++                return BigInteger.valueOf(totalExp + xp);
+             }
+             BigDecimal bigLevel = BigDecimal.valueOf(level);
+             BigDecimal decimal = new BigDecimal("4.5").multiply(bigLevel.multiply(bigLevel))
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/command/carpet/PlayerCommandMixin.java b/src/main/java/boat/carpetorgaddition/mixin/command/carpet/PlayerCommandMixin.java
+index b045565f3881e1ea8da6726ddef9013687b279e1..d0fe7c43338ae0c4100aee0706e717f789634268 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/command/carpet/PlayerCommandMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/command/carpet/PlayerCommandMixin.java
+@@ -13,9 +13,9 @@ import org.spongepowered.asm.mixin.Mixin;
+ import org.spongepowered.asm.mixin.injection.At;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+-@Mixin(PlayerCommand.class)
++@Mixin(value = PlayerCommand.class, remap = false)
+ public class PlayerCommandMixin {
+-    @WrapOperation(method = "register", at = @At(value = "INVOKE", target = "Lcom/mojang/brigadier/builder/RequiredArgumentBuilder;suggests(Lcom/mojang/brigadier/suggestion/SuggestionProvider;)Lcom/mojang/brigadier/builder/RequiredArgumentBuilder;", remap = false))
++    @WrapOperation(method = "register", require = 1, allow = 1, at = @At(value = "INVOKE", target = "Lcom/mojang/brigadier/builder/RequiredArgumentBuilder;suggests(Lcom/mojang/brigadier/suggestion/SuggestionProvider;)Lcom/mojang/brigadier/builder/RequiredArgumentBuilder;", remap = false))
+     private static RequiredArgumentBuilder<CommandSourceStack, ?> register(RequiredArgumentBuilder<CommandSourceStack, ?> instance, SuggestionProvider<CommandSourceStack> provider, Operation<RequiredArgumentBuilder<CommandSourceStack, ?>> original) {
+         RequiredArgumentBuilder<CommandSourceStack, ?> call = original.call(instance, provider);
+         return PlayerCommandExtension.register(call);
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/lophine/CommandsMixin.java b/src/main/java/boat/carpetorgaddition/mixin/lophine/CommandsMixin.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..39b644ee517f3f5195072f4c2e4130c651515d72
+--- /dev/null
++++ b/src/main/java/boat/carpetorgaddition/mixin/lophine/CommandsMixin.java
+@@ -0,0 +1,19 @@
++package boat.carpetorgaddition.mixin.lophine;
++
++import boat.carpetorgaddition.CarpetOrgAdditionExtension;
++import carpet.CarpetServer;
++import fun.bm.lophine.carpet.LophineCarpetLifecycle;
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
++
++@ExtendModule(module = "carpet", part = "org")
++@Mixin(value = LophineCarpetLifecycle.class, remap = false)
++public abstract class CommandsMixin {
++    @Inject(method = "gameStarted", at = @At(value = "INVOKE", target = "Lcarpet/CarpetServer;onGameStarted()V"))
++    private static void org$commands(CallbackInfo ci) {
++        CarpetServer.manageExtension(new CarpetOrgAdditionExtension.Commands());
++    }
++}
+diff --git a/src/main/java/boat/carpetorgaddition/rule/BuiltRule.java b/src/main/java/boat/carpetorgaddition/rule/BuiltRule.java
+index 6f3b7a12a2e0c47189f8a211bfcda225aa619a1d..c461f752bdcd8e0ebc350cde5c42cf01f0ed8739 100644
+--- a/src/main/java/boat/carpetorgaddition/rule/BuiltRule.java
++++ b/src/main/java/boat/carpetorgaddition/rule/BuiltRule.java
+@@ -33,7 +33,7 @@ public class BuiltRule<T> implements CarpetRule<T> {
+     private final Collection<String> categories;
+     private final Collection<String> suggestions;
+     @NonNull
+-    private T value;
++    private volatile T value;
+     private final T defaultValue;
+     private final boolean canBeToggledClientSide;
+     private final Class<T> type;
+diff --git a/src/main/java/boat/carpetorgaddition/util/CommandUtils.java b/src/main/java/boat/carpetorgaddition/util/CommandUtils.java
+index fe9f9ffdf8319822a25a374ea3b0747e3202a570..c8438fe504a93a540ac6d1ab527d28fcaf560e86 100644
+--- a/src/main/java/boat/carpetorgaddition/util/CommandUtils.java
++++ b/src/main/java/boat/carpetorgaddition/util/CommandUtils.java
+@@ -1,4 +1,5 @@
+ package boat.carpetorgaddition.util;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+@@ -65,7 +66,14 @@ public class CommandUtils {
+      * @throws CommandSyntaxException 如果命令执行者不是玩家，则抛出该异常
+      */
+     public static ServerPlayer getSourcePlayer(CommandSourceStack source) throws CommandSyntaxException {
+-        return source.getPlayerOrException();
++        return requireOwner(source.getPlayerOrException());
++    }
++
++    public static ServerPlayer requireOwner(ServerPlayer player) throws CommandSyntaxException {
++        if (!TickThread.isTickThreadFor(player) || player.isRemoved()) {
++            throw createPlayerNotFoundException();
++        }
++        return player;
+     }
+ 
+     public static Optional<ServerPlayer> getSourcePlayerNullable(CommandContext<CommandSourceStack> context) {
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/GameProfileCache.java b/src/main/java/boat/carpetorgaddition/wheel/GameProfileCache.java
+index a3b9c1561630b819d2e29b57235938577c8fa6c2..20445b7f941021e9a79ccf18193c68db4d161b79 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/GameProfileCache.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/GameProfileCache.java
+@@ -88,7 +88,7 @@ public class GameProfileCache {
+     /**
+      * 自上次保存以来，数据是否发生了变化
+      */
+-    private boolean changed = false;
++    private volatile boolean changed = false;
+     /**
+      * Mojang提供的根据玩家UUID查询玩家名的API
+      */
+@@ -244,6 +244,7 @@ public class GameProfileCache {
+      * 将{@code usercache.json}合并到{@code profile.json}
+      */
+     private void mergeUsercache() {
++        if (!IOUtils.USERCACHE_JSON.isFile()) return;
+         try {
+             JsonArray array = IOUtils.readJson(IOUtils.USERCACHE_JSON, JsonArray.class);
+             Set<Map.Entry<String, String>> set = array.asList().stream()
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerInventoryAccessor.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerInventoryAccessor.java
+index 9060bd4f6b6465920a683440473827d6784e1950..6ce851ffac6f87795a44e343e6084e265c2bd0ee 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerInventoryAccessor.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerInventoryAccessor.java
+@@ -87,19 +87,8 @@ public class PlayerInventoryAccessor {
+                 };
+             };
+         } else {
+-            this.displayName = new TextJoiner()
+-                    .append(TextBuilder.ofPlayerAvatar(interviewee).setColor(ChatFormatting.WHITE).build())
+-                    .append(" ")
+-                    .append(interviewee.getDisplayName())
+-                    .join();
+-            this.inventory = (containerId, inventory, _) -> {
+-                if (CarpetOrgAdditionSettings.PLAYER_COMMAND_OPEN_PLAYER_INVENTORY_GCA_STYLE.value()) {
+-                    return new WithButtonPlayerInventoryScreenHandler(containerId, interviewee, visitor);
+-                } else {
+-                    return new PlayerInventoryScreenHandler(containerId, inventory, interviewee);
+-                }
+-            };
+-            this.enderChest = (containerId, inventory, _) -> new PlayerEnderChestScreenHandler(containerId, inventory, interviewee);
++            // Never promote an offline lookup to an unchecked live menu during login.
++            throw new IllegalStateException("Player is already online");
+         }
+     }
+ 
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/permission/CommandPermission.java b/src/main/java/boat/carpetorgaddition/wheel/permission/CommandPermission.java
+index d485dada5dc7b6077e664e455f64f394c0886c69..19c08c91018eb06b842667adcb3b19738d207854 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/permission/CommandPermission.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/permission/CommandPermission.java
+@@ -8,7 +8,7 @@ import java.util.function.Predicate;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ public class CommandPermission implements Predicate<CommandSourceStack> {
+-    private PermissionLevel level;
++    private volatile PermissionLevel level;
+ 
+     /*package-private*/ CommandPermission(PermissionLevel level) {
+         this.level = level;
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/permission/PermissionManager.java b/src/main/java/boat/carpetorgaddition/wheel/permission/PermissionManager.java
+index 68d5addb4d49a118c3f3c4f5a1c49b759c7f48c0..886eb7a72b05dbdf8eb6482d3d132de45f736e3e 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/permission/PermissionManager.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/permission/PermissionManager.java
+@@ -15,21 +15,20 @@ import org.jspecify.annotations.Nullable;
+ 
+ import java.io.File;
+ import java.io.IOException;
+-import java.util.HashMap;
++import java.util.concurrent.ConcurrentHashMap;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Set;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ public class PermissionManager {
+-    private static final HashMap<String, CommandPermission> PERMISSIONS = new HashMap<>();
++    private static final ConcurrentHashMap<String, CommandPermission> PERMISSIONS = new ConcurrentHashMap<>();
+     private static final String PERMISSION_JSON = "permission.json";
+     private static final int CURRENT_VERSION = 3;
+ 
+     public static CommandPermission register(String node, PermissionLevel level) {
+-        CommandPermission permission = new CommandPermission(level);
+-        PERMISSIONS.put(node, permission);
+-        return permission;
++        // Brigadier can build multiple dispatchers and multiple aliases per node.
++        return PERMISSIONS.computeIfAbsent(node, _ -> new CommandPermission(level));
+     }
+ 
+     public static CommandPermission registerHiddenCommand(String node, PermissionLevel level) {
+@@ -54,6 +53,16 @@ public class PermissionManager {
+         return PERMISSIONS.get(node);
+     }
+ 
++    private static JsonObject readPermissions(File file) throws IOException {
++        try {
++            JsonObject json = IOUtils.readJson(file);
++            if (json != null && json.has("permission") && json.get("permission").isJsonObject()) return json;
++        } catch (com.google.gson.JsonParseException e) {
++            throw new IOException("Invalid ORG permissions", e);
++        }
++        throw new IOException("Missing ORG permission object");
++    }
++
+     public static void reset() {
+         PERMISSIONS.clear();
+     }
+@@ -61,15 +70,17 @@ public class PermissionManager {
+     /**
+      * 将命令权限保存到文件
+      */
+-    public static void save(MinecraftServer server) throws IOException {
+-        JsonObject json = new JsonObject();
+-        json.addProperty(DataUpdater.DATA_VERSION, CURRENT_VERSION);
+-        JsonObject permission = new JsonObject();
+-        PERMISSIONS.forEach((node, perm) -> permission.addProperty(node, perm.getLevel().asString()));
+-        json.add("permission", permission);
++    public static synchronized void update(MinecraftServer server, CommandPermission changed, PermissionLevel level) throws IOException {
++        // Write the requested value before publishing it to commands and network handlers.
+         WorldFormat worldFormat = new WorldFormat(server, null);
+         File file = worldFormat.file(PERMISSION_JSON);
++        JsonObject json = file.isFile() ? readPermissions(file) : new JsonObject();
++        json.addProperty(DataUpdater.DATA_VERSION, CURRENT_VERSION);
++        JsonObject permission = json.has("permission") ? json.getAsJsonObject("permission") : new JsonObject();
++        PERMISSIONS.forEach((node, perm) -> permission.addProperty(node, (perm == changed ? level : perm.getLevel()).asString()));
++        json.add("permission", permission);
+         IOUtils.write(file, json);
++        changed.setLevel(level);
+     }
+ 
+     /**
+@@ -81,9 +92,10 @@ public class PermissionManager {
+         if (file.isFile()) {
+             JsonObject json;
+             try {
+-                json = IOUtils.readJson(file);
++                json = readPermissions(file);
+             } catch (IOException e) {
+-                IOUtils.loggerError(e);
++                CarpetOrgAddition.LOGGER.warn("Unable to read ORG permissions, denying managed nodes", e);
++                PERMISSIONS.values().forEach(node -> node.setLevel(PermissionLevel.REJECT));
+                 return;
+             }
+             Set<Map.Entry<String, JsonElement>> entries = json.get("permission").getAsJsonObject().entrySet();
+@@ -95,7 +107,8 @@ public class PermissionManager {
+                 PermissionLevel level;
+                 try {
+                     level = PermissionLevel.fromString(entry.getValue().getAsString());
+-                } catch (IllegalArgumentException e) {
++                } catch (RuntimeException e) {
++                    permission.setLevel(PermissionLevel.REJECT);
+                     CarpetOrgAddition.LOGGER.warn("Unable to parse permissions for permission node {}", entry.getKey(), e);
+                     continue;
+                 }
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/screen/PlayerEnderChestScreenHandler.java b/src/main/java/boat/carpetorgaddition/wheel/screen/PlayerEnderChestScreenHandler.java
+index d2bc0756094f8fb3eb47859f7b861d69a44b3e05..8945deb184b3f7bf9d93dca63c5a455b039de4b3 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/screen/PlayerEnderChestScreenHandler.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/screen/PlayerEnderChestScreenHandler.java
+@@ -1,4 +1,5 @@
+ package boat.carpetorgaddition.wheel.screen;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+@@ -25,6 +26,6 @@ public class PlayerEnderChestScreenHandler extends ChestMenu {
+         if (this.player == null) {
+             return false;
+         }
+-        return !this.player.isRemoved();
++        return TickThread.isTickThreadFor(this.player) && !this.player.isRemoved() && !this.player.isDeadOrDying();
+     }
+ }

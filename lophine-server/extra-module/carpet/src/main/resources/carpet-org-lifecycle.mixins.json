@@ -6,7 +6,8 @@
   "compatibilityLevel": "JAVA_25",
   "plugin": "boat.carpetorgaddition.compat.ListSelectiveMixinPlugin",
   "mixins": [
-    "MinecraftServerMixin"
+    "MinecraftServerMixin",
+    "UserCacheMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -5,6 +5,7 @@
   "target": "@env(PREINIT)",
   "compatibilityLevel": "JAVA_25",
   "mixins": [
+    "CommandsMixin",
     "AutosaveMixin",
     "SaveAllMixin",
     "PlayChannelsMixin",

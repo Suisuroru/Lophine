@@ -1,11 +1,12 @@
 {
   "required": true,
   "minVersion": "0.8",
-  "package": "boat.carpetorgaddition.mixin.accessor.carpet",
+  "package": "boat.carpetorgaddition.mixin",
   "target": "@env(PREINIT)",
   "compatibilityLevel": "JAVA_25",
   "mixins": [
-    "EntityPlayerActionPackAccessor",
-    "SettingsManagerAccessor"
+    "accessor.carpet.EntityPlayerActionPackAccessor",
+    "accessor.carpet.SettingsManagerAccessor",
+    "command.carpet.PlayerCommandMixin"
   ]
 }
