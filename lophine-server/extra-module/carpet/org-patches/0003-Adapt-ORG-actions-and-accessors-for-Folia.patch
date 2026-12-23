@@ -1,0 +1,382 @@
+diff --git a/src/main/java/boat/carpetorgaddition/command/RuntimeCommand.java b/src/main/java/boat/carpetorgaddition/command/RuntimeCommand.java
+index 020e5ca085f00afd1c29d28a48b2c394c24e13b8..af3fbe12d6486e884f7e8eb6c1f0058bda228b8c 100644
+--- a/src/main/java/boat/carpetorgaddition/command/RuntimeCommand.java
++++ b/src/main/java/boat/carpetorgaddition/command/RuntimeCommand.java
+@@ -1,5 +1,7 @@
+ package boat.carpetorgaddition.command;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
++import boat.carpetorgaddition.mixin.lophine.ServerLevelAccessor;
++import boat.carpetorgaddition.mixin.lophine.TraderSpawnerInvoker;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAddition;
+@@ -10,7 +12,6 @@ import boat.carpetorgaddition.wheel.WorldFormat;
+ import boat.carpetorgaddition.wheel.text.LocalizationKey;
+ import boat.carpetorgaddition.wheel.text.LocalizationKeys;
+ import boat.carpetorgaddition.wheel.text.TextBuilder;
+-import com.mojang.blaze3d.Blaze3D;
+ import com.mojang.brigadier.CommandDispatcher;
+ import com.mojang.brigadier.arguments.StringArgumentType;
+ import com.mojang.brigadier.context.CommandContext;
+@@ -23,7 +24,6 @@ import net.minecraft.server.MinecraftServer;
+ import net.minecraft.server.level.ServerLevel;
+ import net.minecraft.world.entity.npc.wanderingtrader.WanderingTraderSpawner;
+ import net.minecraft.world.level.Level;
+-import net.minecraft.world.level.storage.LevelResource;
+ import oshi.SystemInfo;
+ import oshi.hardware.GlobalMemory;
+ 
+@@ -53,8 +53,6 @@ public class RuntimeCommand extends AbstractServerCommand {
+                         .then(Commands.literal("gc")
+                                 .executes(this::triggerGc)))
+                 .then(Commands.literal("server")
+-                        .then(Commands.literal("openfolder")
+-                                .executes(this::openFolder))
+                         .then(Commands.literal("event")
+                                 .then(Commands.literal("spawn_wandering_traders")
+                                         .executes(this::spawnWanderingTraders))))
+@@ -123,14 +121,6 @@ public class RuntimeCommand extends AbstractServerCommand {
+         return (int) size;
+     }
+ 
+-    /**
+-     * 打开世界文件夹
+-     */
+-    private int openFolder(CommandContext<CommandSourceStack> context) {
+-        Blaze3D.openPath(context.getSource().getServer().getWorldPath(LevelResource.ROOT));
+-        return 1;
+-    }
+-
+     private Component displayMemory(long size) {
+         DecimalFormat format = new DecimalFormat("#.00");
+         String mb = format.format(size / 1024.0 / 1024.0);
+@@ -156,11 +146,11 @@ public class RuntimeCommand extends AbstractServerCommand {
+     private int spawnWanderingTraders(CommandContext<CommandSourceStack> context) {
+         MinecraftServer server = context.getSource().getServer();
+         ServerLevel world = ServerUtils.getWorld(server, Level.OVERWORLD);
+-        Optional<WanderingTraderSpawner> optional = world.customSpawners.stream()
++        Optional<WanderingTraderSpawner> optional = ((ServerLevelAccessor) world).org$spawners().stream()
+                 .filter(customSpawner -> customSpawner instanceof WanderingTraderSpawner)
+                 .map(customSpawner -> (WanderingTraderSpawner) customSpawner)
+                 .findFirst();
+-        return optional.filter(spawner -> ScopedValue.where(SPAWN_WANDERING_TRADERS, true).call(() -> spawner.spawn(world)))
++        return optional.filter(spawner -> ScopedValue.where(SPAWN_WANDERING_TRADERS, true).call(() -> ((TraderSpawnerInvoker) spawner).org$spawn(world)))
+                 .map(_ -> 1)
+                 .orElse(0);
+     }
+diff --git a/src/main/java/boat/carpetorgaddition/command/SpectatorCommand.java b/src/main/java/boat/carpetorgaddition/command/SpectatorCommand.java
+index 5334f27ff0dffaf6f9030922953f58463ccc7368..176cfa77f67c03126c281d72bd350a40c9754eb3 100644
+--- a/src/main/java/boat/carpetorgaddition/command/SpectatorCommand.java
++++ b/src/main/java/boat/carpetorgaddition/command/SpectatorCommand.java
+@@ -23,7 +23,8 @@ import net.minecraft.commands.arguments.EntityArgument;
+ import net.minecraft.commands.arguments.coordinates.Vec3Argument;
+ import net.minecraft.network.chat.Component;
+ import net.minecraft.server.MinecraftServer;
+-import net.minecraft.server.commands.SpectateCommand;
++import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
++import com.mojang.brigadier.exceptions.DynamicCommandExceptionType;
+ import net.minecraft.server.level.ServerLevel;
+ import net.minecraft.server.level.ServerPlayer;
+ import net.minecraft.world.entity.Entity;
+@@ -185,12 +186,12 @@ public class SpectatorCommand extends AbstractServerCommand {
+         Entity entity = EntityArgument.getEntity(context, "target");
+         ServerPlayer player = CommandUtils.getSourcePlayer(context);
+         if (entity == player) {
+-            throw SpectateCommand.ERROR_SELF.create();
++            throw new SimpleCommandExceptionType(Component.translatable("commands.spectate.self")).create();
+         }
+         if (player.isSpectator()) {
+             player.setCamera(entity);
+         } else {
+-            throw SpectateCommand.ERROR_NOT_SPECTATOR.create(player.getDisplayName());
++            throw new DynamicCommandExceptionType(name -> Component.translatableEscape("commands.spectate.not_spectator", name)).create(player.getDisplayName());
+         }
+         return 1;
+     }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/accessor/carpet/EntityPlayerActionPackAccessor.java b/src/main/java/boat/carpetorgaddition/mixin/accessor/carpet/EntityPlayerActionPackAccessor.java
+index f6716abf70a75eaa85ad0622b20cf8d4b0c7b6c1..b63f877c42f17a05080df522a92e3f0584c86850 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/accessor/carpet/EntityPlayerActionPackAccessor.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/accessor/carpet/EntityPlayerActionPackAccessor.java
+@@ -16,10 +16,4 @@ public interface EntityPlayerActionPackAccessor {
+ 
+     @Accessor(value = "forward", remap = false)
+     float getForward();
+-
+-    @Mixin(EntityPlayerActionPack.Action.class)
+-    interface ActionAccessor {
+-        @Accessor(value = "isContinuous", remap = false)
+-        boolean isContinuous();
+-    }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/lophine/CombinerAccessor.java b/src/main/java/boat/carpetorgaddition/mixin/lophine/CombinerAccessor.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a6571a75a6bcfa90d21e7968c9ad0002a4eb1f2
+--- /dev/null
++++ b/src/main/java/boat/carpetorgaddition/mixin/lophine/CombinerAccessor.java
+@@ -0,0 +1,14 @@
++package boat.carpetorgaddition.mixin.lophine;
++
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++import net.minecraft.world.inventory.ContainerLevelAccess;
++import net.minecraft.world.inventory.ItemCombinerMenu;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.gen.Accessor;
++
++@ExtendModule(module = "carpet", part = "org")
++@Mixin(ItemCombinerMenu.class)
++public interface CombinerAccessor {
++    @Accessor("access")
++    ContainerLevelAccess org$access();
++}
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/lophine/ObserverInvoker.java b/src/main/java/boat/carpetorgaddition/mixin/lophine/ObserverInvoker.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..9475ed6ccde1924ac0775ec618876fb0b3e3f92c
+--- /dev/null
++++ b/src/main/java/boat/carpetorgaddition/mixin/lophine/ObserverInvoker.java
+@@ -0,0 +1,16 @@
++package boat.carpetorgaddition.mixin.lophine;
++
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++import net.minecraft.core.BlockPos;
++import net.minecraft.world.level.LevelReader;
++import net.minecraft.world.level.ScheduledTickAccess;
++import net.minecraft.world.level.block.ObserverBlock;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.gen.Invoker;
++
++@ExtendModule(module = "carpet", part = "org")
++@Mixin(ObserverBlock.class)
++public interface ObserverInvoker {
++    @Invoker("startSignal")
++    void org$startSignal(LevelReader level, ScheduledTickAccess ticks, BlockPos pos);
++}
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/lophine/ServerLevelAccessor.java b/src/main/java/boat/carpetorgaddition/mixin/lophine/ServerLevelAccessor.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..4812451409533ab33d6b031482eb42b4f376d086
+--- /dev/null
++++ b/src/main/java/boat/carpetorgaddition/mixin/lophine/ServerLevelAccessor.java
+@@ -0,0 +1,14 @@
++package boat.carpetorgaddition.mixin.lophine;
++
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++import net.minecraft.server.level.ServerLevel;
++import net.minecraft.world.level.CustomSpawner;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.gen.Accessor;
++
++@ExtendModule(module = "carpet", part = "org")
++@Mixin(ServerLevel.class)
++public interface ServerLevelAccessor {
++    @Accessor("customSpawners")
++    java.util.List<CustomSpawner> org$spawners();
++}
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/lophine/TraderSpawnerInvoker.java b/src/main/java/boat/carpetorgaddition/mixin/lophine/TraderSpawnerInvoker.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..6ffb43b3e7127057bde44bd8da9a4283556f610f
+--- /dev/null
++++ b/src/main/java/boat/carpetorgaddition/mixin/lophine/TraderSpawnerInvoker.java
+@@ -0,0 +1,14 @@
++package boat.carpetorgaddition.mixin.lophine;
++
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++import net.minecraft.server.level.ServerLevel;
++import net.minecraft.world.entity.npc.wanderingtrader.WanderingTraderSpawner;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.gen.Invoker;
++
++@ExtendModule(module = "carpet", part = "org")
++@Mixin(WanderingTraderSpawner.class)
++public interface TraderSpawnerInvoker {
++    @Invoker("spawn")
++    boolean org$spawn(ServerLevel level);
++}
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/BlockBehaviourMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/BlockBehaviourMixin.java
+index 66297538f587409b83410cfc7d73edad4836f7c7..95907aa52c830de43b4c1eb284f80be9a5091d83 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/BlockBehaviourMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/BlockBehaviourMixin.java
+@@ -14,6 +14,7 @@ import net.minecraft.world.item.ItemStack;
+ import net.minecraft.world.item.Items;
+ import net.minecraft.world.level.Level;
+ import net.minecraft.world.level.block.ObserverBlock;
++import boat.carpetorgaddition.mixin.lophine.ObserverInvoker;
+ import net.minecraft.world.level.block.state.BlockBehaviour;
+ import net.minecraft.world.level.block.state.BlockState;
+ import net.minecraft.world.phys.BlockHitResult;
+@@ -43,13 +44,13 @@ public class BlockBehaviourMixin {
+             if (itemStack.is(Items.FLINT_AND_STEEL)) {
+                 itemStack.hurtAndBreak(1, player, hand);
+                 level.playSound(player, pos, SoundEvents.FLINTANDSTEEL_USE, SoundSource.BLOCKS, 1, 1);
+-                observer.startSignal(level, level, pos);
++                ((ObserverInvoker) observer).org$startSignal(level, level, pos);
+                 player.awardStat(Stats.ITEM_USED.get(itemStack.getItem()));
+                 cir.setReturnValue(InteractionResult.SUCCESS);
+             } else if (itemStack.is(Items.FIRE_CHARGE)) {
+                 itemStack.consume(1, player);
+                 level.playSound(player, pos, SoundEvents.FIRECHARGE_USE, SoundSource.BLOCKS, 1, 1);
+-                observer.startSignal(level, level, pos);
++                ((ObserverInvoker) observer).org$startSignal(level, level, pos);
+                 player.awardStat(Stats.ITEM_USED.get(itemStack.getItem()));
+                 cir.setReturnValue(InteractionResult.SUCCESS);
+             }
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/EntityPlayerActionPackSerial.java b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/EntityPlayerActionPackSerial.java
+index 756a9787b18b68ba79130b24d2c0f63111768ab7..3685fc0114be1197bb9c2597357f704f376d4d97 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/EntityPlayerActionPackSerial.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/EntityPlayerActionPackSerial.java
+@@ -3,7 +3,6 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.mixin.accessor.carpet.EntityPlayerActionPackAccessor;
+-import boat.carpetorgaddition.mixin.accessor.carpet.EntityPlayerActionPackAccessor.ActionAccessor;
+ import boat.carpetorgaddition.wheel.text.LocalizationKey;
+ import boat.carpetorgaddition.wheel.text.TextJoiner;
+ import carpet.fakes.ServerPlayerInterface;
+@@ -111,7 +110,7 @@ public class EntityPlayerActionPackSerial {
+     }
+ 
+     private static void joinDisplayText(LocalizationKey key, EntityPlayerActionPack.Action action, TextJoiner joiner) {
+-        if (((ActionAccessor) action).isContinuous()) {
++        if (action.isContinuous()) {
+             // 长按
+             joiner.newline(key.then("continuous").translate());
+         } else {
+@@ -128,7 +127,7 @@ public class EntityPlayerActionPackSerial {
+             JsonObject data = new JsonObject();
+             EntityPlayerActionPack.Action action = entry.getValue();
+             data.addProperty("interval", action.interval);
+-            data.addProperty("continuous", ((ActionAccessor) action).isContinuous());
++            data.addProperty("continuous", action.isContinuous());
+             json.add(key, data);
+         }
+         return json;
+@@ -160,7 +159,7 @@ public class EntityPlayerActionPackSerial {
+                 if (action.interval != value.interval) {
+                     return false;
+                 }
+-                if (((ActionAccessor) action).isContinuous() != ((ActionAccessor) value).isContinuous()) {
++                if (action.isContinuous() != value.isContinuous()) {
+                     return false;
+                 }
+             }
+@@ -177,8 +176,7 @@ public class EntityPlayerActionPackSerial {
+         return this.actionMap.entrySet().stream().mapToInt(entry -> {
+             ActionType key = entry.getKey();
+             EntityPlayerActionPack.Action value = entry.getValue();
+-            ActionAccessor accessor = (ActionAccessor) value;
+-            return Objects.hash(key.hashCode(), value.interval, Boolean.hashCode(accessor.isContinuous()));
++            return Objects.hash(key.hashCode(), value.interval, Boolean.hashCode(value.isContinuous()));
+         }).sum();
+     }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/EnchantingAction.java b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/EnchantingAction.java
+index dcdf5a2a55c67f228ff784c9421be7bf2e19c82c..203af0e5c7a524d4ebf54cd59c9dca27eada34d5 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/EnchantingAction.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/EnchantingAction.java
+@@ -1,5 +1,6 @@
+ package boat.carpetorgaddition.periodic.fakeplayer.action;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
++import boat.carpetorgaddition.mixin.lophine.CombinerAccessor;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
+@@ -125,7 +126,7 @@ public class EnchantingAction extends AbstractPlayerAction {
+             } else {
+                 return;
+             }
+-        } while ((maxCount == -1 || count < maxCount) && controller.getMenu().access.evaluate((world, blockPos) -> world.getBlockState(blockPos).is(BlockTags.ANVIL), true));
++        } while ((maxCount == -1 || count < maxCount) && ((CombinerAccessor) controller.getMenu()).org$access().evaluate((world, blockPos) -> world.getBlockState(blockPos).is(BlockTags.ANVIL), true));
+     }
+ 
+     protected boolean hasExperience(MenuController<AnvilMenu> controller) {
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/FishingAction.java b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/FishingAction.java
+index 0a7bf98e05d12b35e032d6828facf7c81bff4d73..20002cd2f9ab6ee879bfab7e54ae02528aa12f07 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/FishingAction.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/FishingAction.java
+@@ -75,7 +75,7 @@ public class FishingAction extends AbstractPlayerAction {
+         for (int i = 0; i < inventory.getNonEquipmentItems().size(); i++) {
+             if (inventory.getItem(i).is(Items.FISHING_ROD)) {
+                 // 将非钓鱼竿物品放入主手
+-                inventory.pickSlot(i);
++                inventory.pickSlot(i, inventory.getSuitableHotbarSlot());
+                 if (this.getFakePlayer().getMainHandItem().is(Items.FISHING_ROD)) {
+                     return true;
+                 }
+@@ -100,7 +100,7 @@ public class FishingAction extends AbstractPlayerAction {
+                 continue;
+             }
+             // 将非钓鱼竿物品放入主手
+-            inventory.pickSlot(i);
++            inventory.pickSlot(i, inventory.getSuitableHotbarSlot());
+             // 检查钓鱼竿是否切换成功（钓鱼竿不能与盔甲槽中的物品切换），如果成功，结束方法
+             if (this.getFakePlayer().getMainHandItem().is(Items.FISHING_ROD)) {
+                 // 主手是钓鱼竿，切换失败
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/RenameAction.java b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/RenameAction.java
+index 750a7e707e7025b571f62286bb8f4ecc2e5f1073..5a762d64e1479ab0f3a7c42941b7b17744c849ea 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/RenameAction.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/RenameAction.java
+@@ -1,5 +1,6 @@
+ package boat.carpetorgaddition.periodic.fakeplayer.action;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
++import boat.carpetorgaddition.mixin.lophine.CombinerAccessor;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
+@@ -66,7 +67,7 @@ public class RenameAction extends AbstractPlayerAction {
+             do {
+                 count++;
+                 renamed = this.rename(controller);
+-            } while (renamed && (value > 0 && count < value) && controller.getMenu().access.evaluate((world, blockPos) -> world.getBlockState(blockPos).is(BlockTags.ANVIL), true));
++            } while (renamed && (value > 0 && count < value) && ((CombinerAccessor) controller.getMenu()).org$access().evaluate((world, blockPos) -> world.getBlockState(blockPos).is(BlockTags.ANVIL), true));
+             if (tick % 30 == 0L) {
+                 controller.getInventory().mergeEmptyShulkerBox();
+             }
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/FakePlayerSpawner.java b/src/main/java/boat/carpetorgaddition/wheel/FakePlayerSpawner.java
+index 2e76ec9ed989d3c7748833a78dae881125ae6b1a..140c4fdc6e60f1b347ee6272b5c16ef1f682a620 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/FakePlayerSpawner.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/FakePlayerSpawner.java
+@@ -162,7 +162,7 @@ public class FakePlayerSpawner {
+     /**
+      * 如果玩家不存在，则召唤玩家
+      *
+-     * @return 是否召唤成功
++     * @return whether the asynchronous login was accepted, not whether it has completed
+      */
+     public boolean spawn() {
+         if (ServerUtils.getPlayer(server, this.name).isPresent()) {
+@@ -171,8 +171,8 @@ public class FakePlayerSpawner {
+         if (this.sneaking) {
+             this.callback = this.callback.andThen(fakePlayer -> fakePlayer.setShiftKeyDown(true));
+         }
+-        return ScopedValue.where(SILENCE, this.silence)
+-                .where(CALLBACK, this.callback)
++        Consumer<EntityPlayerMPFake> onReady = this.callback;
++        var login = ScopedValue.where(SILENCE, this.silence)
+                 .where(ORIGINAL_POSITION, this.position == null)
+                 .where(SUMMONER, Optional.ofNullable(this.summoner))
+                 .where(DEDUPLICATE, this.deduplicate)
+@@ -180,11 +180,23 @@ public class FakePlayerSpawner {
+                         this.name,
+                         this.server,
+                         this.position == null ? Vec3.ZERO : this.position,
+-                        this.yaw,
+-                        this.pitch,
++                        (float) this.yaw,
++                        (float) this.pitch,
+                         this.dimension,
+                         this.gameMode,
+-                        this.flying
++                        this.flying,
++                        false
+                 ));
++        if (login.isCompletedExceptionally()) return false;
++        // The future can already be complete, so the caller need not own the fake player's region.
++        login.whenComplete((bot, failure) -> {
++            if (failure != null) {
++                CarpetOrgAddition.LOGGER.warn("ORG fake player login failed for {}", this.name, failure);
++            } else {
++                bot.getBukkitEntity().taskScheduler.schedule(
++                        entity -> onReady.accept((EntityPlayerMPFake) entity), null, 1L);
++            }
++        });
++        return true;
+     }
+ }

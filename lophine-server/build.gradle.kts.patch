@@ -94,7 +94,7 @@
      )
  }
  
-@@ -112,10 +_,36 @@
+@@ -112,10 +_,39 @@
      main {
          java { srcDir("../paper-server/src/main/java") }
          resources { srcDir("../paper-server/src/main/resources") }
@@ -106,6 +106,9 @@
 +            java.srcDirs(file("../extra-module/fabric-carpet/src/main/java"), file("extra-module/carpet/src/main/java"))
 +            resources.srcDir(file("../extra-module/fabric-carpet/src/main/resources"))
 +            resources.srcDir(file("extra-module/carpet/src/main/resources"))
++            java.srcDir("../extra-module/carpet-org-addition/src/main/java")
++            resources.srcDir("../extra-module/carpet-org-addition/src/main/resources")
++            resources.exclude("carpet-org-addition.mixins.json", "carpet-org-addition.accesswidener")
 +            resources.exclude("fabric.mod.json", "carpet.mixins.json", "carpet.accesswidener")
 +        }
 +        java {
@@ -131,7 +134,7 @@
      }
  }
  val log4jPlugins = sourceSets.create("log4jPlugins") {
-@@ -143,7 +_,23 @@
+@@ -143,7 +_,31 @@
  }
  
  dependencies {
@@ -146,6 +149,14 @@
 +    implementation("net.openhft:affinity:3.23.3")
 +    compileOnly("net.fabricmc:sponge-mixin:0.17.4+mixin.0.8.7") // N4c-0: Mixin API for carpet @Mixin/@Accessor interfaces
 +    compileOnly("io.github.llamalad7:mixinextras-common:0.5.5")
++    // ORG platform hooks are compiled for porting. Fabric is never bundled or bootstrapped.
++    if (!providers.gradleProperty("carpetBase").isPresent) {
++        compileOnly("net.fabricmc:fabric-loader:0.19.5") { isTransitive = false }
++        compileOnly("net.fabricmc.fabric-api:fabric-api-base:2.0.6+fcdff87f5d") { isTransitive = false }
++        compileOnly("net.fabricmc.fabric-api:fabric-events-interaction-v0:5.3.6+3434d6d95d") { isTransitive = false }
++        compileOnly("net.fabricmc.fabric-api:fabric-lifecycle-events-v1:4.1.9+ffef5f675d") { isTransitive = false }
++        compileOnly("net.fabricmc.fabric-api:fabric-networking-api-v1:6.3.8+fcdff87f5d") { isTransitive = false }
++    }
 +    // Leaves start - leaves plugin
 +    implementation("org.spongepowered:configurate-gson:4.2.0-SNAPSHOT") {
 +        exclude(group = "com.google.code.gson", module = "gson")

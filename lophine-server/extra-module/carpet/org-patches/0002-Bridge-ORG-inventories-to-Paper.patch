@@ -1,0 +1,373 @@
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/task/search/OfflinePlayerInventorySearchTask.java b/src/main/java/boat/carpetorgaddition/periodic/task/search/OfflinePlayerInventorySearchTask.java
+index 881c433fc38b7a8f03e5e2ed5edaa35e4e855607..4e937f669b4c56dd4c2cc3989806029276339bef 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/task/search/OfflinePlayerInventorySearchTask.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/task/search/OfflinePlayerInventorySearchTask.java
+@@ -10,7 +10,6 @@ import boat.carpetorgaddition.network.event.CustomClickKeys;
+ import boat.carpetorgaddition.rule.value.OpenPlayerInventoryCommandOption;
+ import boat.carpetorgaddition.util.CommandUtils;
+ import boat.carpetorgaddition.util.MessageUtils;
+-import boat.carpetorgaddition.util.ServerUtils;
+ import boat.carpetorgaddition.wheel.ItemStackStatistics;
+ import boat.carpetorgaddition.wheel.ProgressBar;
+ import boat.carpetorgaddition.wheel.common.CommonCommands;
+@@ -35,7 +34,7 @@ import net.minecraft.util.ProblemReporter;
+ import net.minecraft.world.Container;
+ import net.minecraft.world.ItemStackWithSlot;
+ import net.minecraft.world.entity.player.Player;
+-import net.minecraft.world.inventory.PlayerEnderChestContainer;
++import net.minecraft.world.SimpleContainer;
+ import net.minecraft.world.item.Item;
+ import net.minecraft.world.level.storage.TagValueInput;
+ import net.minecraft.world.level.storage.ValueInput;
+@@ -110,9 +109,12 @@ public class OfflinePlayerInventorySearchTask extends AbstractOfflinePlayerSearc
+      */
+     @SuppressWarnings("JavadocReference")
+     protected Container getEnderChest(CompoundTag nbt) {
+-        PlayerEnderChestContainer inventory = new PlayerEnderChestContainer();
+-        ValueInput readView = TagValueInput.create(ProblemReporter.DISCARDING, ServerUtils.getWorld(this.player).registryAccess(), nbt);
+-        inventory.fromSlots(readView.listOrEmpty("EnderItems", ItemStackWithSlot.CODEC));
++        // Read all six possible rows without borrowing a live player or their capacity.
++        SimpleContainer inventory = new SimpleContainer(54);
++        ValueInput readView = TagValueInput.create(ProblemReporter.DISCARDING, this.server.registryAccess(), nbt);
++        for (ItemStackWithSlot item : readView.listOrEmpty("EnderItems", ItemStackWithSlot.CODEC)) {
++            if (item.isValidInContainer(inventory.getContainerSize())) inventory.setItem(item.slot(), item.stack());
++        }
+         return inventory;
+     }
+ 
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/AbstractCustomSizeInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/AbstractCustomSizeInventory.java
+index 58724c1fa90204ec912c785f309d4f06aeb1599c..9a3f05bbc5647ea4e44d404ad72ce36642a6a9b0 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/AbstractCustomSizeInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/AbstractCustomSizeInventory.java
+@@ -19,7 +19,7 @@ import java.util.function.Supplier;
+ 
+ @NullMarked
+ @ExtendModule(module = "carpet", part = "org")
+-public abstract class AbstractCustomSizeInventory implements Container {
++public abstract class AbstractCustomSizeInventory extends OrgContainer {
+     /**
+      * 用来占位的物品
+      */
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/CombinedInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/CombinedInventory.java
+index 55e1ec3631a032d3b1a2b955a34490ede1e6df4f..e1a285bde0d51d97f28dc1d64c7625b8c0ea60ed 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/CombinedInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/CombinedInventory.java
+@@ -18,7 +18,7 @@ import java.util.Set;
+  * 将多个物品栏合并成一个大物品栏
+  */
+ @ExtendModule(module = "carpet", part = "org")
+-public class CombinedInventory implements Container {
++public class CombinedInventory extends OrgContainer {
+     private final Int2ObjectMap<Int2ObjectMap.Entry<Container>> indexToContainer = new Int2ObjectArrayMap<>();
+     private final Set<Container> containers = new HashSet<>();
+     private final int size;
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/ImmutableInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/ImmutableInventory.java
+index 00bec37425c3eb980edb8de2518c65808b292ea3..1489e052e716806d16b54ae5bfdcfab6e9fd3ef9 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/ImmutableInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/ImmutableInventory.java
+@@ -17,7 +17,7 @@ import java.util.StringJoiner;
+  */
+ @NullMarked
+ @ExtendModule(module = "carpet", part = "org")
+-public abstract sealed class ImmutableInventory implements Container permits
++public abstract sealed class ImmutableInventory extends OrgContainer permits
+         ImmutableInventory.Empty,
+         ImmutableInventory.MultiStack,
+         ImmutableInventory.SingleStack {
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/OrgContainer.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/OrgContainer.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e1b949a9d2e8caf098c98dbe97614caee9bc4d9
+--- /dev/null
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/OrgContainer.java
+@@ -0,0 +1,79 @@
++package boat.carpetorgaddition.wheel.inventory;
++
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++import net.minecraft.world.Container;
++import net.minecraft.world.item.ItemStack;
++import org.bukkit.Location;
++import org.bukkit.craftbukkit.entity.CraftHumanEntity;
++import org.bukkit.entity.HumanEntity;
++import org.bukkit.inventory.InventoryHolder;
++import org.jspecify.annotations.Nullable;
++
++import java.util.AbstractList;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Objects;
++
++/** Bukkit contract for ORG's virtual inventories. Contents stay backed by the original slots. */
++@ExtendModule(module = "carpet", part = "org")
++abstract class OrgContainer implements Container {
++    private final List<HumanEntity> viewers = new ArrayList<>();
++    private int maxStackSize = 64;
++
++    @Override
++    public List<ItemStack> getContents() {
++        return new AbstractList<>() {
++            @Override
++            public ItemStack get(int index) {
++                return getItem(Objects.checkIndex(index, size()));
++            }
++
++            @Override
++            public int size() {
++                return getContainerSize();
++            }
++
++            @Override
++            public ItemStack set(int index, ItemStack item) {
++                ItemStack previous = get(index);
++                setItem(index, item);
++                return previous;
++            }
++        };
++    }
++
++    @Override
++    public void onOpen(CraftHumanEntity player) {
++        viewers.add(player);
++    }
++
++    @Override
++    public void onClose(CraftHumanEntity player) {
++        viewers.remove(player);
++    }
++
++    @Override
++    public List<HumanEntity> getViewers() {
++        return viewers;
++    }
++
++    @Override
++    public @Nullable InventoryHolder getOwner() {
++        return null;
++    }
++
++    @Override
++    public @Nullable Location getLocation() {
++        return null;
++    }
++
++    @Override
++    public int getMaxStackSize() {
++        return maxStackSize;
++    }
++
++    @Override
++    public void setMaxStackSize(int size) {
++        maxStackSize = size;
++    }
++}
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerStorageInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerStorageInventory.java
+index 33b935d45e7b62674b990ee7a13a15bb95289ce9..4bdb2b82336fd771fb65861910b45e6d11106fef 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerStorageInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerStorageInventory.java
+@@ -34,7 +34,7 @@ import java.util.function.Predicate;
+  */
+ @NullMarked
+ @ExtendModule(module = "carpet", part = "org")
+-public class PlayerStorageInventory implements PlayerDecomposedContainer, SortableContainer {
++public class PlayerStorageInventory extends OrgContainer implements PlayerDecomposedContainer, SortableContainer {
+     private final Inventory playerInventory;
+     private final ServerPlayer player;
+     private final IntList indexMapping;
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/ReverseInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/ReverseInventory.java
+index 6ab58fc460eac2271075c42463f697ab2b36de6f..c7a3d4120e43e47b15ca14359cfd46e7f7b68efe 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/ReverseInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/ReverseInventory.java
+@@ -12,7 +12,7 @@ import org.jspecify.annotations.NullMarked;
+  */
+ @NullMarked
+ @ExtendModule(module = "carpet", part = "org")
+-public class ReverseInventory implements Container {
++public class ReverseInventory extends OrgContainer {
+     private final Container container;
+ 
+     public ReverseInventory(Container container) {
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/SimulatePlayerInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/SimulatePlayerInventory.java
+index 57dfe6bc1465b0a63b2022c651ce8fcdf2698783..6f2f63a78fd30ba9e51ed4b48012561822e6ba3c 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/SimulatePlayerInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/SimulatePlayerInventory.java
+@@ -25,7 +25,7 @@ import java.util.Optional;
+  */
+ @NullMarked
+ @ExtendModule(module = "carpet", part = "org")
+-public class SimulatePlayerInventory implements Container {
++public class SimulatePlayerInventory extends OrgContainer {
+     private final NonNullList<ItemStack> main = NonNullList.withSize(36, ItemStack.EMPTY);
+     private final EntityEquipment equipment = new EntityEquipment();
+ 
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/SubInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/SubInventory.java
+index 9aad755378fffa042427fa348e861386afd9c656..41385da72ad66d784a63d9cd692985ffec1820ba 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/SubInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/SubInventory.java
+@@ -12,7 +12,7 @@ import org.jspecify.annotations.NullMarked;
+  */
+ @NullMarked
+ @ExtendModule(module = "carpet", part = "org")
+-public class SubInventory implements Container {
++public class SubInventory extends OrgContainer {
+     private final Container container;
+     private final int start;
+     private final int end;
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/WithButtonPlayerInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/WithButtonPlayerInventory.java
+index 7dd7406219fe7ed8f22e44c08b754669cb8e216e..15a510d72faabeb9454fbeb5cac73ac7b4743d34 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/WithButtonPlayerInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/WithButtonPlayerInventory.java
+@@ -37,7 +37,7 @@ import java.util.function.IntFunction;
+ import java.util.function.IntSupplier;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+-public class WithButtonPlayerInventory implements Container {
++public class WithButtonPlayerInventory extends OrgContainer {
+     /**
+      * 玩家正在操作的物品栏
+      */
+@@ -194,13 +194,13 @@ public class WithButtonPlayerInventory implements Container {
+             this.continuousAttack.setState(0, false);
+         } else {
+             this.intervalAttack.setState(0, attack.interval == ATTACK_INTERVAL);
+-            this.continuousAttack.setState(0, ((EntityPlayerActionPackAccessor.ActionAccessor) attack).isContinuous());
++            this.continuousAttack.setState(0, attack.isContinuous());
+         }
+         EntityPlayerActionPack.Action use = actions.get(EntityPlayerActionPack.ActionType.USE);
+         if (use == null) {
+             this.continuousUse.setState(0, false);
+         } else {
+-            this.continuousUse.setState(0, ((EntityPlayerActionPackAccessor.ActionAccessor) use).isContinuous());
++            this.continuousUse.setState(0, use.isContinuous());
+         }
+         int slot = this.player.getInventory().getSelectedSlot();
+         this.hotbar.setState(slot, true);
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/screen/AbstractPlayerInventoryScreenHandler.java b/src/main/java/boat/carpetorgaddition/wheel/screen/AbstractPlayerInventoryScreenHandler.java
+index c095e0762232bf7218756b23ab6b69edbbe37488..98b0b820644d2e7d313e0e43842b88818ad62301 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/screen/AbstractPlayerInventoryScreenHandler.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/screen/AbstractPlayerInventoryScreenHandler.java
+@@ -1,5 +1,8 @@
+ package boat.carpetorgaddition.wheel.screen;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
++import org.bukkit.craftbukkit.inventory.CraftInventory;
++import org.bukkit.craftbukkit.inventory.CraftInventoryView;
++import org.bukkit.inventory.InventoryView;
+ 
+ 
+ import boat.carpetorgaddition.mixin.accessor.HorseScreenHandlerAccessor;
+@@ -18,6 +21,13 @@ import java.util.Map;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ public abstract class AbstractPlayerInventoryScreenHandler<T extends Container> extends AbstractContainerMenu implements UnavailableSlotRange, BackgroundSpriteAccessor {
++    private final InventoryView view;
++
++    @Override
++    public InventoryView getBukkitView() {
++        return view;
++    }
++
+     /**
+      * 正在使用Shift移动物品
+      */
+@@ -52,6 +62,7 @@ public abstract class AbstractPlayerInventoryScreenHandler<T extends Container>
+     public AbstractPlayerInventoryScreenHandler(int syncId, Inventory playerInventory, T inventory) {
+         super(MenuType.GENERIC_9x6, syncId);
+         this.inventory = inventory;
++        this.view = new CraftInventoryView(playerInventory.player.getBukkitEntity(), new CraftInventory(this.inventory), this);
+         this.addOfflinePlayerInventorySlot();
+         this.addPlayerInventorySlot(playerInventory);
+         this.addHotSlot(playerInventory);
+@@ -128,7 +139,7 @@ public abstract class AbstractPlayerInventoryScreenHandler<T extends Container>
+         return quickMove(this, slotIndex);
+     }
+ 
+-    public static @NonNull ItemStack quickMove(AbstractContainerMenu screenHandler, int slotIndex) {
++    public static @NonNull ItemStack quickMove(AbstractPlayerInventoryScreenHandler<?> screenHandler, int slotIndex) {
+         ItemStack itemStack = ItemStack.EMPTY;
+         // 获取当前点击的槽位对象
+         Slot slot = screenHandler.slots.get(slotIndex);
+@@ -161,7 +172,7 @@ public abstract class AbstractPlayerInventoryScreenHandler<T extends Container>
+     /**
+      * @return 是否有物品移动了
+      */
+-    private static boolean quickMove(AbstractContainerMenu screenHandler, ItemStack stack, int startIndex, int endIndex, boolean fromLast) {
++    private static boolean quickMove(AbstractPlayerInventoryScreenHandler<?> screenHandler, ItemStack stack, int startIndex, int endIndex, boolean fromLast) {
+         return ScopedValue.where(QUICK_MOVING_ITEM, true).call(() -> !screenHandler.moveItemStackTo(stack, startIndex, endIndex, fromLast));
+     }
+ 
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/screen/VillagerScreenHandler.java b/src/main/java/boat/carpetorgaddition/wheel/screen/VillagerScreenHandler.java
+index 77bed4f4015a5aa43ca3f0a88cdca253978afc9c..489cc8ec9c0e45d1d762423d5c5409289c56210c 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/screen/VillagerScreenHandler.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/screen/VillagerScreenHandler.java
+@@ -1,5 +1,8 @@
+ package boat.carpetorgaddition.wheel.screen;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
++import org.bukkit.craftbukkit.inventory.CraftInventory;
++import org.bukkit.craftbukkit.inventory.CraftInventoryView;
++import org.bukkit.inventory.InventoryView;
+ 
+ 
+ import boat.carpetorgaddition.wheel.DisabledSlot;
+@@ -17,6 +20,13 @@ import org.jspecify.annotations.NonNull;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ public class VillagerScreenHandler extends AbstractContainerMenu implements UnavailableSlotRange {
++    private final InventoryView view;
++
++    @Override
++    public InventoryView getBukkitView() {
++        return view;
++    }
++
+     // 物品栏的大小
+     private static final int SIZE = 8;
+     private final Villager villagerEntity;
+@@ -26,6 +36,7 @@ public class VillagerScreenHandler extends AbstractContainerMenu implements Unav
+         super(MenuType.GENERIC_3x3, syncId);
+         this.villagerEntity = villagerEntity;
+         this.inventory = new VillagerInventory(villagerEntity);
++        this.view = new CraftInventoryView(playerInventory.player.getBukkitEntity(), new CraftInventory(this.inventory), this);
+         this.inventory.startOpen(playerInventory.player);
+         // 添加村民物品栏的槽位
+         for (int i = 0; i < 3; ++i) {
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/screen/WithButtonPlayerInventoryScreenHandler.java b/src/main/java/boat/carpetorgaddition/wheel/screen/WithButtonPlayerInventoryScreenHandler.java
+index 13ea945a8c52c06e63600971ba3d275a0ac78bb1..21c9992c78ead8d16acafaf3b45a3d568bb30cfd 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/screen/WithButtonPlayerInventoryScreenHandler.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/screen/WithButtonPlayerInventoryScreenHandler.java
+@@ -78,7 +78,7 @@ public class WithButtonPlayerInventoryScreenHandler extends ChestMenu implements
+         return quickMoveStack(this, slotIndex);
+     }
+ 
+-    public static ItemStack quickMoveStack(AbstractContainerMenu menu, int slotIndex) {
++    public static ItemStack quickMoveStack(WithButtonPlayerInventoryScreenHandler menu, int slotIndex) {
+         Slot slot = menu.slots.get(slotIndex);
+         ItemStack remaining = slot.getItem().copy();
+         if (remaining.isEmpty()) {
+@@ -118,25 +118,25 @@ public class WithButtonPlayerInventoryScreenHandler extends ChestMenu implements
+         return remaining;
+     }
+ 
+-    private static boolean moveToInventory(AbstractContainerMenu menu, ItemStack itemStack) {
++    private static boolean moveToInventory(WithButtonPlayerInventoryScreenHandler menu, ItemStack itemStack) {
+         return quickMove(menu, itemStack, 18, 54);
+     }
+ 
+-    private static boolean quickMove(AbstractContainerMenu menu, ItemStack itemStack, int index) {
++    private static boolean quickMove(WithButtonPlayerInventoryScreenHandler menu, ItemStack itemStack, int index) {
+         return quickMove(menu, itemStack, index, index + 1);
+     }
+ 
+     /**
+      * @return 是否无法移动物品
+      */
+-    private static boolean quickMove(AbstractContainerMenu menu, ItemStack itemStack, int start, int end) {
++    private static boolean quickMove(WithButtonPlayerInventoryScreenHandler menu, ItemStack itemStack, int start, int end) {
+         return quickMove(menu, itemStack, start, end, false);
+     }
+ 
+     /**
+      * @return 是否无法移动物品
+      */
+-    private static boolean quickMove(AbstractContainerMenu menu, ItemStack itemStack, int start, int end, boolean reverse) {
++    private static boolean quickMove(WithButtonPlayerInventoryScreenHandler menu, ItemStack itemStack, int start, int end, boolean reverse) {
+         ScopedValue<Boolean> value = AbstractPlayerInventoryScreenHandler.QUICK_MOVING_ITEM;
+         return ScopedValue.where(value, true).call(() -> !menu.moveItemStackTo(itemStack, start, end, reverse));
+     }

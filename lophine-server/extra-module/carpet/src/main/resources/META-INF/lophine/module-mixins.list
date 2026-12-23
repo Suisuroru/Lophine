@@ -8,3 +8,5 @@ carpet	carpet-native-player.mixins.json
 carpet	carpet-native-logger.mixins.json
 carpet	carpet-native-entity.mixins.json
 carpet	lophine-carpet-perf.mixins.json
+carpet	carpet-org-accessors.mixins.json
+carpet	carpet-org-native.mixins.json
