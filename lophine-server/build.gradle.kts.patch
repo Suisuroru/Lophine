@@ -134,7 +134,7 @@
      }
  }
  val log4jPlugins = sourceSets.create("log4jPlugins") {
-@@ -143,7 +_,31 @@
+@@ -143,7 +_,29 @@
  }
  
  dependencies {
@@ -151,10 +151,8 @@
 +    compileOnly("io.github.llamalad7:mixinextras-common:0.5.5")
 +    // ORG platform hooks are compiled for porting. Fabric is never bundled or bootstrapped.
 +    if (!providers.gradleProperty("carpetBase").isPresent) {
-+        compileOnly("net.fabricmc:fabric-loader:0.19.5") { isTransitive = false }
 +        compileOnly("net.fabricmc.fabric-api:fabric-api-base:2.0.6+fcdff87f5d") { isTransitive = false }
 +        compileOnly("net.fabricmc.fabric-api:fabric-events-interaction-v0:5.3.6+3434d6d95d") { isTransitive = false }
-+        compileOnly("net.fabricmc.fabric-api:fabric-lifecycle-events-v1:4.1.9+ffef5f675d") { isTransitive = false }
 +        compileOnly("net.fabricmc.fabric-api:fabric-networking-api-v1:6.3.8+fcdff87f5d") { isTransitive = false }
 +    }
 +    // Leaves start - leaves plugin

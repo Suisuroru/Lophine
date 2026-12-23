@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "boat.carpetorgaddition.mixin.util",
+  "target": "@env(PREINIT)",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "boat.carpetorgaddition.compat.ListSelectiveMixinPlugin",
+  "mixins": [
+    "MinecraftServerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

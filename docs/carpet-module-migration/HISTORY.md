@@ -390,3 +390,11 @@ Used Zulu JDK 25.0.4 and Gradle Wrapper 9.9.2. The commands below omit common co
 - Import ORG at `1c66fe69` into the full Carpet build. Replay ORG patches 0001–0003 for dedicated server sources, Bukkit inventory views and asynchronous Folia player admission. Keep the existing Carpet menus and region checks.
 - Enable four Minecraft accessors and invokers and two upstream ORG interfaces targeting Carpet. Leave the extension entry point, network handlers and gameplay Mixins inactive. Fabric dependencies are compile-only.
 - Reimport reproduced the same source tree. Base and full builds, language verification and both launcher modes passed. The full server contained 585 ORG classes. The base contained none. A standalone probe passed ten checks without Fabric, including slot mapping and inventory write-through. Runtime probes verified all six transformed classes. No client gameplay was tested.
+
+## 2026-12-23 ORG save hooks and player identification
+
+- ORG patch 0004 connects the existing coordinator to successful saves, the global autosave interval and shutdown. Capture resident data on each player's region and publish only complete, current snapshots. Saving does not initialize a dormant extension.
+- Check dependencies on the active classpath. Distinguish admitted players, Carpet bots and detached inventory holders. Omit the vanilla stats cache Mixin because Paper stores stats and advancements on the player. Remove the Fabric Loader and lifecycle API compile dependencies.
+- All four patches replayed. Base and full builds, language verification, ten standalone checks and the Carpet toggle and command bridge probes passed. The full build contained 587 ORG classes.
+- An isolated probe initialized the coordinator and enrolled two Carpet bots at X=4 and X=2048 in separate regions. Both appeared in one autosave snapshot. Separate rule markers persisted across autosave, the experimental save-all command and normal shutdown. The command was temporarily enabled for the test. The original configuration was restored and the server restarted successfully without the probe.
+- The admitted human player flag was simulated. The vanilla saveEverything fallback was checked in transformed bytecode only. Network integration, offline inventory write-back and full extension activation remain pending.

@@ -1,0 +1,582 @@
+diff --git a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionExtension.java b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionExtension.java
+index 706c6ded4d054108ff677db43dc0dfc71af81cf6..e59e72cba0c4db37a10098daf7c6d603bf7f52e6 100644
+--- a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionExtension.java
++++ b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionExtension.java
+@@ -95,13 +95,14 @@ public final class CarpetOrgAdditionExtension implements CarpetExtension {
+             case EntityPlayerMPFake fakePlayer -> {
+                 coordinator.getSavedFakePlayer().put(fakePlayer);
+                 for (ServerPlayer realPlayer : server.getPlayerList().getPlayers()) {
+-                    if (realPlayer instanceof EntityPlayerMPFake) {
++                    if (!PlayerUtils.isRealPlayer(realPlayer)) {
+                         continue;
+                     }
+                     ServerPlayNetworking.send(realPlayer, new PlayerTypeSyncS2CPacket(player.getUUID(), true));
+                 }
+             }
+             case ServerPlayer _ -> {
++                if (!PlayerUtils.isRealPlayer(player)) return;
+                 for (ServerPlayer fakePlayer : server.getPlayerList().getPlayers()) {
+                     if (fakePlayer instanceof EntityPlayerMPFake) {
+                         ServerPlayNetworking.send(player, new PlayerTypeSyncS2CPacket(fakePlayer.getUUID(), true));
+@@ -137,7 +138,7 @@ public final class CarpetOrgAdditionExtension implements CarpetExtension {
+         if (player instanceof EntityPlayerMPFake fakePlayer) {
+             coordinator.getSavedFakePlayer().remove(fakePlayer);
+             server.getPlayerList().getPlayers().stream()
+-                    .filter(realPlayer -> !(realPlayer instanceof EntityPlayerMPFake))
++                    .filter(PlayerUtils::isRealPlayer)
+                     .forEach(realPlayer -> ServerPlayNetworking.send(realPlayer, new PlayerTypeSyncS2CPacket(player.getUUID(), false)));
+         }
+         PlayerStorageInventory.cleanupStaleEntries();
+diff --git a/src/main/java/boat/carpetorgaddition/compat/DependMixinApplicationController.java b/src/main/java/boat/carpetorgaddition/compat/DependMixinApplicationController.java
+index 9c8b4db39925accdb0f1a8f87a3dab88b4728e7a..1f9ad0eab4680125474f8db6813974edaaa4b54e 100644
+--- a/src/main/java/boat/carpetorgaddition/compat/DependMixinApplicationController.java
++++ b/src/main/java/boat/carpetorgaddition/compat/DependMixinApplicationController.java
+@@ -3,7 +3,7 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAddition;
+-import net.fabricmc.loader.api.FabricLoader;
++import boat.carpetorgaddition.CarpetOrgAdditionConstants;
+ import org.objectweb.asm.tree.AnnotationNode;
+ import org.objectweb.asm.tree.ClassNode;
+ import org.spongepowered.asm.service.MixinService;
+@@ -31,12 +31,20 @@ public class DependMixinApplicationController implements MixinApplicationControl
+             }
+             @SuppressWarnings("unchecked")
+             List<String> list = (List<String>) arguments.get("value");
+-            boolean result = list.stream().allMatch(FabricLoader.getInstance()::isModLoaded);
+-            CarpetOrgAddition.LOGGER.debug("Allow loading: {}", mixinClassName);
+-            return result;
++            return list.stream().allMatch(DependMixinApplicationController::isLoaded);
+         } catch (IOException | ClassNotFoundException | RuntimeException e) {
+             CarpetOrgAddition.LOGGER.warn("Error checking mixin application conditions: ", e);
+             return false;
+         }
+     }
++
++    // Inspect the active patched classpath without loading a mixin target during PREINIT.
++    private static boolean isLoaded(String id) {
++        String resource = switch (id) {
++            case "carpet" -> "carpet/CarpetServer.class";
++            case CarpetOrgAdditionConstants.MOD_ID -> "boat/carpetorgaddition/CarpetOrgAddition.class";
++            default -> null;
++        };
++        return resource != null && DependMixinApplicationController.class.getClassLoader().getResource(resource) != null;
++    }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/lophine/AutosaveMixin.java b/src/main/java/boat/carpetorgaddition/mixin/lophine/AutosaveMixin.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..9f637fc17799cb510753a3fccb757f6327fef5e4
+--- /dev/null
++++ b/src/main/java/boat/carpetorgaddition/mixin/lophine/AutosaveMixin.java
+@@ -0,0 +1,28 @@
++package boat.carpetorgaddition.mixin.lophine;
++
++import boat.carpetorgaddition.periodic.ServerComponentCoordinator;
++import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
++import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++import io.papermc.paper.threadedregions.RegionizedServer;
++import net.minecraft.server.MinecraftServer;
++import net.minecraft.world.level.storage.SavedDataStorage;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++
++import java.util.concurrent.CompletableFuture;
++
++@ExtendModule(module = "carpet", part = "org")
++@Mixin(value = RegionizedServer.class, remap = false)
++public abstract class AutosaveMixin {
++    // The global save cadence runs once per interval, unlike incremental region saves.
++    @WrapOperation(method = "autoSaveMaps", at = @At(value = "INVOKE",
++            target = "Lnet/minecraft/world/level/storage/SavedDataStorage;saveMaps()Ljava/util/concurrent/CompletableFuture;"),
++            require = 1)
++    private CompletableFuture<?> org$autosave(SavedDataStorage storage, Operation<CompletableFuture<?>> original) {
++        CompletableFuture<?> saved = original.call(storage);
++        MinecraftServer server = MinecraftServer.getServer();
++        saved.thenRun(() -> ServerComponentCoordinator.afterSave(server));
++        return saved;
++    }
++}
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/lophine/SaveAllMixin.java b/src/main/java/boat/carpetorgaddition/mixin/lophine/SaveAllMixin.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..53788bc9ee19471c9f161fccec1f9f4a91b24b27
+--- /dev/null
++++ b/src/main/java/boat/carpetorgaddition/mixin/lophine/SaveAllMixin.java
+@@ -0,0 +1,23 @@
++package boat.carpetorgaddition.mixin.lophine;
++
++import boat.carpetorgaddition.periodic.ServerComponentCoordinator;
++import fun.bm.lophine.utils.SaveAllUtil;
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++import net.minecraft.server.MinecraftServer;
++import org.objectweb.asm.Opcodes;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
++
++@ExtendModule(module = "carpet", part = "org")
++@Mixin(value = SaveAllUtil.class, remap = false)
++public abstract class SaveAllMixin {
++    // Only the last successful region clears the request in postRegionSave.
++    @Inject(method = "postRegionSave", at = @At(value = "FIELD", opcode = Opcodes.PUTSTATIC,
++            target = "Lfun/bm/lophine/utils/SaveAllUtil;currentSaveAll:Lcom/mojang/datafixers/util/Pair;",
++            shift = At.Shift.AFTER), require = 1, allow = 1)
++    private static void org$saveAllComplete(CallbackInfo ci) {
++        ServerComponentCoordinator.afterSave(MinecraftServer.getServer());
++    }
++}
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/util/MinecraftServerMixin.java b/src/main/java/boat/carpetorgaddition/mixin/util/MinecraftServerMixin.java
+index 6053cf4bfdbe7c0307db92e1a0289553a0d09bd3..b8eb844754572197e36c2a7d5f38f1b3416ff8dd 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/util/MinecraftServerMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/util/MinecraftServerMixin.java
+@@ -5,27 +5,34 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ import boat.carpetorgaddition.periodic.ServerComponentCoordinator;
+ import boat.carpetorgaddition.wheel.mixin.PeriodicTaskManagerInterface;
+ import boat.carpetorgaddition.wheel.mixin.ServerConfigOneShotLatch;
++import io.papermc.paper.threadedregions.RegionShutdownThread;
+ import net.minecraft.server.MinecraftServer;
+ import org.spongepowered.asm.mixin.Mixin;
+ import org.spongepowered.asm.mixin.Unique;
+ import org.spongepowered.asm.mixin.injection.At;
+ import org.spongepowered.asm.mixin.injection.Inject;
+ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+-
+-import java.util.function.BooleanSupplier;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(MinecraftServer.class)
+ public class MinecraftServerMixin implements PeriodicTaskManagerInterface, ServerConfigOneShotLatch {
+     @Unique
+-    private ServerComponentCoordinator coordinator;
++    private volatile ServerComponentCoordinator coordinator;
+     @Unique
+     private boolean available = true;
+ 
+-    @Inject(method = "tickServer", at = @At("HEAD"))
+-    private void tick(BooleanSupplier haveTime, CallbackInfo ci) {
+-        if (this.coordinator != null) {
+-            this.coordinator.tick();
++    // Folia ticks regions independently. Never run ORG's world tasks on the global thread.
++    @Inject(method = "saveEverything(ZZZ)Z", at = @At("RETURN"))
++    private void org$afterSave(CallbackInfoReturnable<Boolean> cir) {
++        if (cir.getReturnValueZ()) ServerComponentCoordinator.afterSave((MinecraftServer) (Object) this);
++    }
++
++    @Inject(method = "stopServer()V", at = @At(value = "INVOKE",
++            target = "Lnet/minecraft/server/players/PlayerList;removeAll(Z)V"))
++    private void org$shutdownSave(CallbackInfo ci) {
++        if (Thread.currentThread() instanceof RegionShutdownThread) {
++            ServerComponentCoordinator.afterSave((MinecraftServer) (Object) this);
+         }
+     }
+ 
+@@ -40,7 +47,7 @@ public class MinecraftServerMixin implements PeriodicTaskManagerInterface, Serve
+     }
+ 
+     @Override
+-    public boolean carpet_Org_Addition$tryAcquire() {
++    public synchronized boolean carpet_Org_Addition$tryAcquire() {
+         if (this.available) {
+             this.available = false;
+             return true;
+diff --git a/src/main/java/boat/carpetorgaddition/network/handler/LibrarianCommodityPacketHandler.java b/src/main/java/boat/carpetorgaddition/network/handler/LibrarianCommodityPacketHandler.java
+index b2e5c86984af20cd28e80fe5f6c0f4ed96b39322..3c40464fbda05af38defc9f67e6c9b1d74bcc441 100644
+--- a/src/main/java/boat/carpetorgaddition/network/handler/LibrarianCommodityPacketHandler.java
++++ b/src/main/java/boat/carpetorgaddition/network/handler/LibrarianCommodityPacketHandler.java
+@@ -9,9 +9,7 @@ import boat.carpetorgaddition.util.PlayerUtils;
+ import boat.carpetorgaddition.util.ServerUtils;
+ import boat.carpetorgaddition.util.WorldUtils;
+ import boat.carpetorgaddition.wheel.misc.LibrarianCommodityEntry;
+-import carpet.patches.EntityPlayerMPFake;
+ import com.google.common.collect.MapMaker;
+-import net.fabricmc.fabric.api.entity.FakePlayer;
+ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.core.GlobalPos;
+@@ -44,7 +42,7 @@ public class LibrarianCommodityPacketHandler implements ServerPlayNetworking.Pla
+     @Override
+     public void receive(LibrarianCommodityQueryC2SPacket payload, ServerPlayNetworking.Context context) {
+         ServerPlayer player = context.player();
+-        if (player instanceof EntityPlayerMPFake || player instanceof FakePlayer) {
++        if (!PlayerUtils.isRealPlayer(player)) {
+             return;
+         }
+         if (Loggers.LIBRARIAN.isSubscribed(player)) {
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java b/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java
+index 529f6f9e9edc06e04081b65b98a162e8ee9a4edc..9e82416b9383e799534cdaee788a735f537a4163 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java
+@@ -2,6 +2,7 @@ package boat.carpetorgaddition.periodic;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
++import boat.carpetorgaddition.CarpetOrgAddition;
+ import boat.carpetorgaddition.dialog.DialogProvider;
+ import boat.carpetorgaddition.periodic.fakeplayer.FakePlayerResidents;
+ import boat.carpetorgaddition.periodic.fakeplayer.PlayerSerializationManager;
+@@ -13,7 +14,8 @@ import boat.carpetorgaddition.wheel.inventory.FabricPlayerAccessManager;
+ import boat.carpetorgaddition.wheel.misc.LibrarianVillagerPoiCache;
+ import boat.carpetorgaddition.wheel.mixin.PeriodicTaskManagerInterface;
+ import boat.carpetorgaddition.wheel.page.PageManager;
+-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
++import io.papermc.paper.threadedregions.RegionShutdownThread;
++import io.papermc.paper.threadedregions.RegionizedServer;
+ import net.minecraft.server.MinecraftServer;
+ import net.minecraft.server.ServerTickRateManager;
+ import org.jspecify.annotations.NullMarked;
+@@ -21,11 +23,6 @@ import org.jspecify.annotations.NullMarked;
+ @NullMarked
+ @ExtendModule(module = "carpet", part = "org")
+ public class ServerComponentCoordinator {
+-    static {
+-        // 注册服务器保存事件
+-        ServerLifecycleEvents.AFTER_SAVE.register((server, _, _) -> ServerComponentCoordinator.of(server).onServerSave());
+-    }
+-
+     private final MinecraftServer server;
+     /**
+      * 快递管理器
+@@ -64,11 +61,15 @@ public class ServerComponentCoordinator {
+     public static ServerComponentCoordinator of(MinecraftServer server) {
+         PeriodicTaskManagerInterface instance = (PeriodicTaskManagerInterface) server;
+         ServerComponentCoordinator coordinator = instance.carpet_Org_Addition$getServerComponentCoordinator();
+-        if (coordinator == null) {
+-            coordinator = new ServerComponentCoordinator(server);
+-            instance.carpet_Org_Addition$setServerComponentCoordinator(coordinator);
++        if (coordinator != null) return coordinator;
++        synchronized (instance) {
++            coordinator = instance.carpet_Org_Addition$getServerComponentCoordinator();
++            if (coordinator == null) {
++                coordinator = new ServerComponentCoordinator(server);
++                instance.carpet_Org_Addition$setServerComponentCoordinator(coordinator);
++            }
++            return coordinator;
+         }
+-        return coordinator;
+     }
+ 
+     /**
+@@ -129,6 +130,32 @@ public class ServerComponentCoordinator {
+         return this.librarianVillagerPoiCache;
+     }
+ 
++    // A save must not initialise a dormant extension or migrate its data directory.
++    public static void afterSave(MinecraftServer server) {
++        ServerComponentCoordinator coordinator = ((PeriodicTaskManagerInterface) server)
++                .carpet_Org_Addition$getServerComponentCoordinator();
++        if (coordinator == null) return;
++        if (Thread.currentThread() instanceof RegionShutdownThread) {
++            coordinator.saveSafely();
++        } else if (!server.isStopped()) {
++            if (RegionizedServer.isGlobalTickThread()) {
++                coordinator.saveSafely();
++            } else {
++                RegionizedServer.getInstance().addTask(() -> {
++                    if (!server.isStopped()) coordinator.saveSafely();
++                });
++            }
++        }
++    }
++
++    private void saveSafely() {
++        try {
++            this.onServerSave();
++        } catch (RuntimeException failure) {
++            CarpetOrgAddition.LOGGER.error("Failed to save ORG server data", failure);
++        }
++    }
++
+     private void onServerSave() {
+         this.customRuleValueManager.onServerSave();
+         this.playerSerializationManager.onServerSave();
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/FakePlayerResidents.java b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/FakePlayerResidents.java
+index 9625480cf8ea41d138ac367a756d1d646357c8f7..5eaa32c15a608c5c3ebcce2bf8ab2de769b96ebd 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/FakePlayerResidents.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/FakePlayerResidents.java
+@@ -9,6 +9,8 @@ import boat.carpetorgaddition.util.ServerUtils;
+ import boat.carpetorgaddition.wheel.WorldFormat;
+ import carpet.patches.EntityPlayerMPFake;
+ import com.google.gson.JsonObject;
++import io.papermc.paper.threadedregions.RegionShutdownThread;
++import io.papermc.paper.threadedregions.RegionizedServer;
+ import net.minecraft.server.MinecraftServer;
+ import net.minecraft.server.players.PlayerList;
+ import org.jspecify.annotations.Nullable;
+@@ -16,10 +18,12 @@ import org.jspecify.annotations.Nullable;
+ import java.io.File;
+ import java.io.IOException;
+ import java.util.*;
++import java.util.concurrent.CompletableFuture;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ public class FakePlayerResidents {
+     private final WorldFormat worldFormat;
++    private long generation;
+     /**
+      * 所有在线的假玩家
+      * <p>
+@@ -60,12 +64,13 @@ public class FakePlayerResidents {
+         this.previous = new HashSet<>(list);
+     }
+ 
+-    public void put(EntityPlayerMPFake fakePlayer) {
++    public synchronized void put(EntityPlayerMPFake fakePlayer) {
++        ++this.generation;
+         this.players.put(fakePlayer.getUUID(), fakePlayer);
+     }
+ 
+-    public void remove(EntityPlayerMPFake fakePlayer) {
+-        this.players.remove(fakePlayer.getUUID());
++    public synchronized void remove(EntityPlayerMPFake fakePlayer) {
++        if (this.players.remove(fakePlayer.getUUID(), fakePlayer)) ++this.generation;
+     }
+ 
+     public Set<FakePlayerSerializer> get(MinecraftServer server, @Nullable String time) {
+@@ -102,16 +107,57 @@ public class FakePlayerResidents {
+                 .toList();
+     }
+ 
+-    public void onServerSave() {
++    // Capture all live state (including action JSON) on each player's owning thread.
++    // Only the global thread publishes a complete, still-current generation.
++    public synchronized void onServerSave() {
++        long request = ++this.generation;
++        if (this.players.isEmpty() || Thread.currentThread() instanceof RegionShutdownThread) {
++            this.publish(request, this.players.values().stream().map(this::snapshot).toList());
++            return;
++        }
++        List<CompletableFuture<Snapshot>> pending = new ArrayList<>();
++        for (EntityPlayerMPFake player : this.players.values()) {
++            CompletableFuture<Snapshot> result = new CompletableFuture<>();
++            pending.add(result);
++            boolean scheduled = player.getBukkitEntity().taskScheduler.schedule(entity -> {
++                try {
++                    result.complete(this.snapshot((EntityPlayerMPFake) entity));
++                } catch (RuntimeException failure) {
++                    result.completeExceptionally(failure);
++                }
++            }, retired -> result.complete(null), 1L);
++            if (!scheduled) result.complete(null);
++        }
++        CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
++            if (failure != null) {
++                CarpetOrgAddition.LOGGER.error("Failed to capture ORG residents", failure);
++                return;
++            }
++            List<Snapshot> captured = pending.stream().map(future -> future.getNow(null)).toList();
++            if (captured.stream().noneMatch(Objects::isNull)) {
++                RegionizedServer.getInstance().addTask(() -> this.publish(request, captured));
++            }
++        });
++    }
++
++    private record Snapshot(String name, JsonObject data, boolean unchanged) {}
++
++    private Snapshot snapshot(EntityPlayerMPFake player) {
++        FakePlayerSerializer serializer = new FakePlayerSerializer(player);
++        return new Snapshot(serializer.getName(), serializer.toJson(), this.previous != null && this.previous.contains(serializer));
++    }
++
++    private synchronized void publish(long request, List<Snapshot> captured) {
++        if (request != this.generation) return;
+         try {
+-            this.saveResidentFakePlayer();
++            this.saveResidentFakePlayer(captured);
+         } catch (RuntimeException e) {
+             CarpetOrgAddition.LOGGER.error("Unexpected error encountered while saving fake player resident data: ", e);
+         }
+     }
+ 
+-    private void saveResidentFakePlayer() {
+-        if (this.players.isEmpty()) {
++    private void saveResidentFakePlayer(List<Snapshot> captured) {
++        if (captured.isEmpty()) {
+             if (this.file != null) {
+                 IOUtils.removeFileIfExists(this.file);
+                 this.file = null;
+@@ -121,10 +167,7 @@ public class FakePlayerResidents {
+         JsonObject json = new JsonObject();
+         json.addProperty(DataUpdater.DATA_VERSION, CURRENT_VERSION);
+         JsonObject players = new JsonObject();
+-        HashSet<FakePlayerSerializer> serializers = new HashSet<>(this.players.values().stream()
+-                .map(FakePlayerSerializer::new)
+-                .toList());
+-        if (serializers.equals(this.previous)) {
++        if (this.previous != null && captured.size() == this.previous.size() && captured.stream().allMatch(Snapshot::unchanged)) {
+             // 文件曾经保存过，发生了状态回退
+             if (this.file != null) {
+                 IOUtils.removeFileIfExists(this.file);
+@@ -132,7 +175,7 @@ public class FakePlayerResidents {
+             }
+             return;
+         }
+-        serializers.forEach(serializer -> players.add(serializer.getName(), serializer.toJson()));
++        captured.forEach(snapshot -> players.add(snapshot.name(), snapshot.data()));
+         json.add("players", players);
+         String time = ServerUtils.getCurrentSystemTimeFormat();
+         String fileName = getFileName(time);
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/PlayerSerializationManager.java b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/PlayerSerializationManager.java
+index 066b3b7eb0cd1da7d68d71f37ed558ebdb51a489..7eba7021989cf76661d5333dbbea775a354a2efc 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/PlayerSerializationManager.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/PlayerSerializationManager.java
+@@ -23,7 +23,7 @@ public class PlayerSerializationManager {
+     public static final String SCRIPT_ACTION = "script_action";
+     private final WorldFormat worldFormat;
+     private final MinecraftServer server;
+-    private final HashSet<FakePlayerSerializer> serializers = new HashSet<>();
++    private final Set<FakePlayerSerializer> serializers = new java.util.concurrent.CopyOnWriteArraySet<>();
+     /**
+      * 所有组和组内的玩家<br>
+      * {@code null}组表示未分组的玩家
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/FakePlayerActionSerializer.java b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/FakePlayerActionSerializer.java
+index 057a24744c9d1298734c29496a9627afb641d94d..1492dde5cecae409ac9560361b5ff2f87141121b 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/FakePlayerActionSerializer.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/fakeplayer/action/FakePlayerActionSerializer.java
+@@ -6,6 +6,7 @@ import boat.carpetorgaddition.CarpetOrgAdditionConstants;
+ import boat.carpetorgaddition.periodic.FakePlayerComponentCoordinator;
+ import boat.carpetorgaddition.periodic.PlayerComponentCoordinator;
+ import boat.carpetorgaddition.util.ServerUtils;
++import boat.carpetorgaddition.wheel.mixin.PeriodicTaskManagerInterface;
+ import carpet.patches.EntityPlayerMPFake;
+ import com.google.gson.JsonObject;
+ import net.minecraft.network.chat.Component;
+@@ -25,6 +26,13 @@ public class FakePlayerActionSerializer {
+     }
+ 
+     public FakePlayerActionSerializer(EntityPlayerMPFake fakePlayer) {
++        // A plain Carpet bot has no ORG action coordinator until its first scripted action.
++        if (!(fakePlayer instanceof PeriodicTaskManagerInterface holder)
++                || holder.carpet_Org_Addition$getPlayerPeriodicTaskManager() == null) {
++            this.server = ServerUtils.getServer(fakePlayer);
++            this.action = new StopAction(this.server);
++            return;
++        }
+         FakePlayerComponentCoordinator coordinator = FakePlayerComponentCoordinator.of(fakePlayer);
+         FakePlayerActionManager actionManager = coordinator.getFakePlayerActionManager();
+         this.action = actionManager.getAction();
+diff --git a/src/main/java/boat/carpetorgaddition/rule/CustomRuleValueManager.java b/src/main/java/boat/carpetorgaddition/rule/CustomRuleValueManager.java
+index 0d3df855ad4bef6f44191fa195ecb81b31fc72f1..a0b56449eb0b740e0dfe812958826b8e38d77bc3 100644
+--- a/src/main/java/boat/carpetorgaddition/rule/CustomRuleValueManager.java
++++ b/src/main/java/boat/carpetorgaddition/rule/CustomRuleValueManager.java
+@@ -46,7 +46,7 @@ public class CustomRuleValueManager {
+     /**
+      * @return 指定规则是否已启用
+      */
+-    public boolean isEnabled(ServerPlayer player, String rule) {
++    public synchronized boolean isEnabled(ServerPlayer player, String rule) {
+         if (this.rules.isEmpty()) {
+             return false;
+         }
+@@ -57,7 +57,7 @@ public class CustomRuleValueManager {
+         return rules.contains(rule);
+     }
+ 
+-    public boolean isEnabled(ServerPlayer player, CustomRuleControl<?> control) {
++    public synchronized boolean isEnabled(ServerPlayer player, CustomRuleControl<?> control) {
+         Optional<CustomRuleEntry> optional = get(control);
+         return optional.filter(entry -> this.isEnabled(player, entry.getName())).isPresent();
+     }
+@@ -65,7 +65,7 @@ public class CustomRuleValueManager {
+     /**
+      * 设置规则是否对自己生效
+      */
+-    public void setEnabled(ServerPlayer player, String rule, boolean enabled) {
++    public synchronized void setEnabled(ServerPlayer player, String rule, boolean enabled) {
+         String playerName = PlayerUtils.getName(player);
+         HashSet<String> rules = this.rules.get(playerName);
+         if (rules == null) {
+@@ -120,7 +120,7 @@ public class CustomRuleValueManager {
+      *     </pre>
+      * </blockquote>
+      */
+-    public void save() {
++    public synchronized void save() {
+         if (this.changed) {
+             try {
+                 JsonObject json = new JsonObject();
+@@ -149,7 +149,7 @@ public class CustomRuleValueManager {
+         return json;
+     }
+ 
+-    public void load() {
++    public synchronized void load() {
+         if (this.file.isFile()) {
+             try {
+                 JsonObject json = IOUtils.readJson(this.file);
+diff --git a/src/main/java/boat/carpetorgaddition/util/PlayerUtils.java b/src/main/java/boat/carpetorgaddition/util/PlayerUtils.java
+index c2268d66ab99c84538ee9d1122a20797ec050998..e8a1d3c0d0389b16f9e418330bfd470516b00af6 100644
+--- a/src/main/java/boat/carpetorgaddition/util/PlayerUtils.java
++++ b/src/main/java/boat/carpetorgaddition/util/PlayerUtils.java
+@@ -13,7 +13,6 @@ import carpet.fakes.ServerPlayerInterface;
+ import carpet.helpers.EntityPlayerActionPack;
+ import carpet.patches.EntityPlayerMPFake;
+ import carpet.script.utils.Tracer;
+-import net.fabricmc.fabric.api.entity.FakePlayer;
+ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+ import net.minecraft.core.Direction;
+ import net.minecraft.core.Holder;
+@@ -178,7 +177,7 @@ public class PlayerUtils {
+      * 向玩家发送一个网络数据包
+      */
+     public static void sendNetworkPacket(ServerPlayer player, CustomPacketPayload payload) {
+-        if (player instanceof EntityPlayerMPFake) {
++        if (!isRealPlayer(player)) {
+             return;
+         }
+         ServerPlayNetworking.send(player, payload);
+@@ -236,10 +235,8 @@ public class PlayerUtils {
+     }
+ 
+     public static boolean isRealPlayer(ServerPlayer player) {
+-        return switch (player) {
+-            case EntityPlayerMPFake _, FakePlayer _ -> false;
+-            case ServerPlayer _ -> true;
+-        };
++        // Paper marks admitted Carpet bots as real too. Detached inventory holders are never admitted.
++        return !(player instanceof EntityPlayerMPFake) && player.moonrise$isRealPlayer();
+     }
+ 
+     public static void useItemOn(ServerPlayer player, final BlockHitResult hitResult) {
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerStorageInventory.java b/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerStorageInventory.java
+index 4bdb2b82336fd771fb65861910b45e6d11106fef..8165831bb2d01af2b6c6a0db7fd66bad4b1db813 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerStorageInventory.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/inventory/PlayerStorageInventory.java
+@@ -11,7 +11,6 @@ import boat.carpetorgaddition.wheel.screen.QuickShulkerScreenHandler;
+ import it.unimi.dsi.fastutil.ints.IntArrayList;
+ import it.unimi.dsi.fastutil.ints.IntImmutableList;
+ import it.unimi.dsi.fastutil.ints.IntList;
+-import net.fabricmc.fabric.api.entity.FakePlayer;
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.core.NonNullList;
+ import net.minecraft.server.level.ServerPlayer;
+@@ -26,7 +25,9 @@ import org.jetbrains.annotations.CheckReturnValue;
+ import org.jspecify.annotations.NullMarked;
+ 
+ import java.util.ArrayList;
++import java.util.Collections;
+ import java.util.IdentityHashMap;
++import java.util.Map;
+ import java.util.function.Predicate;
+ 
+ /**
+@@ -38,7 +39,7 @@ public class PlayerStorageInventory extends OrgContainer implements PlayerDecomp
+     private final Inventory playerInventory;
+     private final ServerPlayer player;
+     private final IntList indexMapping;
+-    private static final IdentityHashMap<ServerPlayer, PlayerStorageInventory> CACHE = new IdentityHashMap<>();
++    private static final Map<ServerPlayer, PlayerStorageInventory> CACHE = Collections.synchronizedMap(new IdentityHashMap<>());
+ 
+     private PlayerStorageInventory(ServerPlayer player) {
+         this.playerInventory = player.getInventory();
+@@ -56,7 +57,7 @@ public class PlayerStorageInventory extends OrgContainer implements PlayerDecomp
+         if (player.isRemoved()) {
+             throw new IllegalArgumentException("Player is removed");
+         }
+-        if (player instanceof FakePlayer) {
++        if (!player.moonrise$isRealPlayer()) {
+             return new PlayerStorageInventory(player);
+         }
+         return CACHE.computeIfAbsent(player, PlayerStorageInventory::new);
