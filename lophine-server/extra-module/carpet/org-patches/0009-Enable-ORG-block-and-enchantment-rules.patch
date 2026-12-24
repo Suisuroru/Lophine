@@ -1,0 +1,89 @@
+diff --git a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+index f36620268a44268603a2634bb781d0fefbf1b879..817c50413ea728086cc9f21eb984f85fe7b3f4d3 100644
+--- a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
++++ b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+@@ -1096,7 +1096,12 @@ public class CarpetOrgAdditionSettings {
+                 STARING_ENDERMAN_NOT_ANGRY.getKey(), FARMLAND_PREVENT_STEPPING.getKey(),
+                 DISABLE_BAT_CAN_SPAWN.getKey(), FIREWORK_ROCKET_USE_COOLDOWN.getKey(),
+                 RIPTIDE_IGNORE_CONDITIONS.getKey(), DISABLE_WATER_FREEZES.getKey(),
+-                CUSTOM_PIGLIN_BARTERING_TIME.getKey(), DISABLE_WIND_CHARGE_EFFECT.getKey());
++                CUSTOM_PIGLIN_BARTERING_TIME.getKey(), DISABLE_WIND_CHARGE_EFFECT.getKey(),
++                TURTLE_EGG_FAST_HATCH.getKey(), FORCE_OPEN_CONTAINER.getKey(),
++                VILLAGER_HEAL.getKey(), KNOCKBACK_STICK.getKey(),
++                CAN_ACTIVATES_OBSERVER.getKey(), CLIMBING_BOAT.getKey(),
++                REUSABLE_SMITHING_TEMPLATE.getKey(), TURTLE_EGG_FAST_MINE.getKey(),
++                PROTECTION_ENCHANTMENT_COMPATIBLE.getKey(), DAMAGE_ENCHANTMENT_COMPATIBLE.getKey());
+         for (RuleContext<?> context : RULES) {
+             if (!supported.contains(context.rule().name())) continue;
+             if (context.shouldRegister()) {
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/SmithingScreenHandlerMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/SmithingScreenHandlerMixin.java
+index df46235bb5d2585ca730e061afe53dc87b3257e5..359de00a40418955760ca48c202e04c1db682df5 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/SmithingScreenHandlerMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/SmithingScreenHandlerMixin.java
+@@ -3,6 +3,7 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import boat.carpetorgaddition.rule.value.ReusableSmithingTemplate;
+ import net.minecraft.world.inventory.SmithingMenu;
+ import net.minecraft.world.item.ItemStack;
+ import net.minecraft.world.item.Items;
+@@ -23,18 +24,14 @@ public abstract class SmithingScreenHandlerMixin {
+     // 可重复使用的锻造模板
+     @Inject(method = "shrinkStackInSlot", at = @At("HEAD"), cancellable = true)
+     private void decrement(int slot, CallbackInfo ci) {
+-        ItemStack itemStack = this.getRelevantItems().get(slot);
+-        if (slot == 0) {
+-            switch (CarpetOrgAdditionSettings.REUSABLE_SMITHING_TEMPLATE.value()) {
+-                case FALSE -> {
+-                }
+-                case UPGRADE -> {
+-                    if (itemStack.is(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE)) {
+-                        ci.cancel();
+-                    }
+-                }
+-                case TRUE -> ci.cancel();
+-            }
++        if (slot != 0) {
++            return;
++        }
++        // Avoid a synthetic enum switch class in the transformed menu.
++        ReusableSmithingTemplate mode = CarpetOrgAdditionSettings.REUSABLE_SMITHING_TEMPLATE.value();
++        if (mode == ReusableSmithingTemplate.TRUE || (mode == ReusableSmithingTemplate.UPGRADE
++                && this.getRelevantItems().get(0).is(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE))) {
++            ci.cancel();
+         }
+     }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/TurtleEggBlockMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/TurtleEggBlockMixin.java
+index 23cd7f0db17d12733beaa2a2317f0787dc62feb2..4518fdf381981f53244c54c0f00d313d11742b8e 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/TurtleEggBlockMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/TurtleEggBlockMixin.java
+@@ -45,10 +45,11 @@ public abstract class TurtleEggBlockMixin extends Block {
+ 
+     // 海龟蛋快速采集
+     @Inject(method = "playerDestroy", at = @At("HEAD"), cancellable = true)
+-    private void afterBreak(ServerLevel level, ServerPlayer player, BlockPos pos, BlockState state, BlockEntity blockEntity, ItemStack destroyedWith, CallbackInfo ci) {
++    private void afterBreak(ServerLevel level, ServerPlayer player, BlockPos pos, BlockState state, BlockEntity blockEntity, ItemStack destroyedWith,
++                            boolean includeDrops, boolean dropExp, CallbackInfo ci) {
+         if (CarpetOrgAdditionSettings.TURTLE_EGG_FAST_MINE.value()) {
+             for (int i = 0; i < state.getValue(EGGS); i++) {
+-                super.playerDestroy(level, player, pos, state, blockEntity, destroyedWith);
++                super.playerDestroy(level, player, pos, state, blockEntity, destroyedWith, includeDrops, dropExp);
+             }
+             // 播放海龟蛋破坏音效
+             level.playSound(null, pos, SoundEvents.TURTLE_EGG_BREAK, SoundSource.BLOCKS, 0.7F, 0.9F + level.getRandom().nextFloat() * 0.2F);
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/VillagerEntityMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/VillagerEntityMixin.java
+index 1b42563edc48b480955163f33c7106cc09a7962a..3bbac31bf8cab288ec339b33c5c59bb0e81d2a43 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/VillagerEntityMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/VillagerEntityMixin.java
+@@ -46,7 +46,8 @@ public abstract class VillagerEntityMixin extends AbstractVillager {
+     }
+ 
+     // 村民回血
+-    @Inject(method = "customServerAiStep", at = @At("HEAD"))
++    // Paper delegates to a second overload. Heal only once on the normal AI path.
++    @Inject(method = "customServerAiStep(Lnet/minecraft/server/level/ServerLevel;)V", at = @At("HEAD"))
+     private void heal(CallbackInfo ci) {
+         if (CarpetOrgAdditionSettings.VILLAGER_HEAL.value()) {
+             long worldTime = ServerUtils.getWorld(thisVillager).getGameTime();

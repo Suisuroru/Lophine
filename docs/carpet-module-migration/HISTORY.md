@@ -422,3 +422,26 @@ Used Zulu JDK 25.0.4 and Gradle Wrapper 9.9.2. The commands below omit common co
 - Run searches on the requesting player's region and recheck loaded chunks and ownership on each pass. Reject cross-region inventory and XP operations. Count progress toward the next level when transferring XP at levels 0 through 31.
 - All seven patches replayed. Base and full builds, language verification, both launcher modes, ten standalone checks and 103 protocol assertions passed. The final run passed 93 command checks and 393 offline checks including 220 Shift transfers and restart persistence. Transferring two of five points at levels 0, 16, 17, 31 and 32 conserved XP.
 - A player found a diamond block, seven diamonds in a barrel and a villager selling diamonds. Disabling item search blocked the query and restoring permission returned the same seven diamonds. The player opened nearby and offline menus, transferred five XP both ways and tested `/killMe`. After a clean shutdown the offline sample retained the expected items and unrelated tags. The rule search heading logged a raw translation key.
+
+## 2026-12-24 ORG gameplay rules on Folia
+
+- ORG patches 0008 and 0009 register 20 rules and 20 upstream Mixins. Fourteen Mixins run unchanged. Adapt the Enderman, farmland and firework hooks to preserve Paper events and apply cooldowns only after successful launches.
+- Check the smithing template slot directly to avoid a synthetic enum switch class. Forward Paper's drop flags when mining turtle eggs and target only the single-argument villager AI method to avoid double healing.
+- All nine patches replayed. Base and full builds and language verification passed. The same launcher ran full, Carpet disabled, then full again. Both full runs passed 297 gameplay assertions, 103 network checks, 93 command checks and 393 offline inventory checks each. The disabled run passed the ORG, network and lifecycle isolation checks.
+
+A player tested the following rules in survival on a local server. The last two rows use server predicates at the test sites. They do not measure loot or natural spawn rates.
+
+| Rules | Result |
+| --- | --- |
+| `knockbackStick`, `protectionEnchantmentCompatible`, `damageEnchantmentCompatible` | The anvil accepted Knockback on a stick, Protection with Fire Protection and Sharpness with Smite. |
+| `reusableSmithingTemplate` | The three modes consumed both templates, retained only the upgrade template or retained both. The probes checked ingredient counts and output. |
+| `forceOpenContainer` | With solid blocks above the lids, the modes allowed no containers, only the shulker box or all three including the chest and ender chest. |
+| `climbingBoat` | A player-controlled boat climbed a one-block step. |
+| `canActivatesObserver`, `disableWindChargeEffect` | Using the observer from the side triggered a pulse. A player-fired wind charge left the wooden trapdoor unchanged. |
+| `turtleEggFastMine`, `turtleEggFastHatch` | Silk Touch collected four eggs. After fixing unsupported sand in the test setup, three induced random ticks produced two cracks and four hatchlings. |
+| `villagerHeal`, `staringEndermanNotAngry` | The villager healed and eye contact alone did not anger the Enderman. The probe observed one health point per 80 ticks. |
+| `farmlandPreventStepping`, `bindingCurseInvalidation` | Farmland survived jumping and the player could remove a cursed helmet. |
+| `fireworkRocketUseCooldown`, `riptideIgnoreConditions` | Fireworks had a five-tick cooldown on the ground and in flight. Riptide worked on dry land. |
+| `customPiglinBarteringTime` | Setting the duration to 20 ticks shortened the adult piglin's inspection to about one second. |
+| `disableOpenOrWaterDetection`, `disableWaterFreezes` | The small pool passed the open-water check and the snowy water source failed the freezing check. |
+| `disableBatCanSpawn` | In the same dark room with a fixed seed, 35 of 64 spawn checks passed with the rule off and none passed with it on. |

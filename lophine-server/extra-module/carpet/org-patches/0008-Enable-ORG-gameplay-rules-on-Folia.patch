@@ -1,0 +1,93 @@
+diff --git a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+index 9a8cfeb1b5ce556e4f359ff99b8cc38b846d2205..f36620268a44268603a2634bb781d0fefbf1b879 100644
+--- a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
++++ b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+@@ -1088,10 +1088,15 @@ public class CarpetOrgAdditionSettings {
+     public static void register() {
+         int count = 0;
+         SettingsManager settingManager = CarpetOrgAdditionExtension.getSettingManager();
+-        // Only publish rules for the command paths installed by this module.
++        // Only publish rules backed by installed commands or gameplay hooks.
+         Set<String> supported = Set.of(COMMAND_FINDER.getKey(), COMMAND_XP_TRANSFER.getKey(),
+                 COMMAND_KILL_ME.getKey(), COMMAND_RULE_SEARCH.getKey(),
+-                PLAYER_COMMAND_OPEN_PLAYER_INVENTORY.getKey(), PLAYER_COMMAND_OPEN_PLAYER_INVENTORY_OPTION.getKey());
++                PLAYER_COMMAND_OPEN_PLAYER_INVENTORY.getKey(), PLAYER_COMMAND_OPEN_PLAYER_INVENTORY_OPTION.getKey(),
++                BINDING_CURSE_INVALIDATION.getKey(), DISABLE_OPEN_OR_WATER_DETECTION.getKey(),
++                STARING_ENDERMAN_NOT_ANGRY.getKey(), FARMLAND_PREVENT_STEPPING.getKey(),
++                DISABLE_BAT_CAN_SPAWN.getKey(), FIREWORK_ROCKET_USE_COOLDOWN.getKey(),
++                RIPTIDE_IGNORE_CONDITIONS.getKey(), DISABLE_WATER_FREEZES.getKey(),
++                CUSTOM_PIGLIN_BARTERING_TIME.getKey(), DISABLE_WIND_CHARGE_EFFECT.getKey());
+         for (RuleContext<?> context : RULES) {
+             if (!supported.contains(context.rule().name())) continue;
+             if (context.shouldRegister()) {
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/EndermanEntityMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/EndermanEntityMixin.java
+index ffd7369bc45868ecef7db8d8b98e17f0bf20b766..54fba207f02b6106ff56cc99dfe78c1217256176 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/EndermanEntityMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/EndermanEntityMixin.java
+@@ -14,7 +14,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(Enderman.class)
+ public class EndermanEntityMixin {
+-    @Inject(method = "isBeingStaredBy", at = @At("HEAD"), cancellable = true)
++    // Keep Paper's EndermanAttackPlayerEvent around the vanilla stare check.
++    @Inject(method = "isBeingStaredBy0", at = @At("HEAD"), cancellable = true)
+     private void isPlayerStaring(Player player, CallbackInfoReturnable<Boolean> cir) {
+         if (CarpetOrgAdditionSettings.STARING_ENDERMAN_NOT_ANGRY.value()) {
+             cir.setReturnValue(false);
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/FarmlandBlockMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/FarmlandBlockMixin.java
+index cec67421d1ca7b2834140413972bb255492027ce..ff1063dc8865f11031fabfe14501052d8c68e43b 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/FarmlandBlockMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/FarmlandBlockMixin.java
+@@ -6,7 +6,6 @@ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.world.entity.Entity;
+ import net.minecraft.world.level.Level;
+-import net.minecraft.world.level.block.Block;
+ import net.minecraft.world.level.block.FarmlandBlock;
+ import net.minecraft.world.level.block.state.BlockState;
+ import org.spongepowered.asm.mixin.Mixin;
+@@ -16,17 +15,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(FarmlandBlock.class)
+-public class FarmlandBlockMixin extends Block {
+-    @SuppressWarnings("unused")
+-    private FarmlandBlockMixin(Properties settings) {
+-        super(settings);
+-    }
+-
+-    // 耕地防踩踏
+-    @Inject(method = "fallOn", at = @At("HEAD"), cancellable = true)
++public class FarmlandBlockMixin {
++    // Keep fall damage and Bukkit interaction events before blocking the conversion.
++    @Inject(method = "fallOn", at = @At(value = "INVOKE",
++            target = "Lnet/minecraft/world/level/block/FarmlandBlock;turnToBaseBlock(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V"), cancellable = true)
+     private void onLandedUpon(Level level, BlockState state, BlockPos pos, Entity entity, double fallDistance, CallbackInfo ci) {
+         if (CarpetOrgAdditionSettings.FARMLAND_PREVENT_STEPPING.value()) {
+-            super.fallOn(level, state, pos, entity, fallDistance);
+             ci.cancel();
+         }
+     }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/FireworkRocketItemMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/FireworkRocketItemMixin.java
+index aa26b211c6e8c9869f0517fb8880fd9c05e97391..637acd820743b382efc049958bcc7a90add9a593 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/FireworkRocketItemMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/FireworkRocketItemMixin.java
+@@ -19,7 +19,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(FireworkRocketItem.class)
+ public abstract class FireworkRocketItemMixin {
+-    @Inject(method = "useOn", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;shrink(I)V"))
++    // Paper checks consumption only after a successful launch, including creative use.
++    @Inject(method = "useOn", at = @At(value = "INVOKE", target = "Lcom/destroystokyo/paper/event/player/PlayerLaunchProjectileEvent;shouldConsume()Z"))
+     private void useOnBlock(UseOnContext context, CallbackInfoReturnable<InteractionResult> cir) {
+         Player player = context.getPlayer();
+         if (player == null) {
+@@ -34,7 +35,7 @@ public abstract class FireworkRocketItemMixin {
+     }
+ 
+     // 烟花火箭使用冷却（使用鞘翅飞行）
+-    @Inject(method = "use", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;consume(ILnet/minecraft/world/entity/LivingEntity;)V"))
++    @Inject(method = "use", at = @At(value = "INVOKE", target = "Lcom/destroystokyo/paper/event/player/PlayerElytraBoostEvent;shouldConsume()Z"))
+     private void use(Level level, Player player, InteractionHand hand, CallbackInfoReturnable<InteractionResult> cir) {
+         if (CarpetOrgAdditionSettings.FIREWORK_ROCKET_USE_COOLDOWN.value() && player.isFallFlying()) {
+             if (level.isClientSide() || (player instanceof ServerPlayer && PlayerUtils.isRealPlayer((ServerPlayer) player))) {

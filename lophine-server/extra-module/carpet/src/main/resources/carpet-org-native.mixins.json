@@ -7,6 +7,26 @@
   "mixins": [
     "accessor.carpet.EntityPlayerActionPackAccessor",
     "accessor.carpet.SettingsManagerAccessor",
-    "command.carpet.PlayerCommandMixin"
+    "command.carpet.PlayerCommandMixin",
+    "rule.BatEntityMixin",
+    "rule.BiomeMixin",
+    "rule.BlockBehaviourMixin",
+    "rule.EnchantmentHelperMixin",
+    "rule.EndermanEntityMixin",
+    "rule.EntityMixin",
+    "rule.FarmlandBlockMixin",
+    "rule.FireworkRocketItemMixin",
+    "rule.FishingMixin",
+    "rule.PiglinBrainMixin",
+    "rule.ServerExplosionMixin",
+    "rule.SmithingScreenHandlerMixin",
+    "rule.TridentItemMixin",
+    "rule.TurtleEggBlockMixin",
+    "rule.VillagerEntityMixin",
+    "rule.enchantment.AnvilScreenHandlerMixin",
+    "rule.enchantment.EnchantmentMixin",
+    "rule.forceopencontainer.ChestBlockMixin",
+    "rule.forceopencontainer.EnderChestBlockMixin",
+    "rule.forceopencontainer.ShulkerBoxBlockMixin"
   ]
 }
