@@ -1,0 +1,475 @@
+diff --git a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+index 831515c6690fca3f0a48f0980cd008cb6c9d5ad4..d1e18109a8a4bc5c8009ac5d4792f61efa12f792 100644
+--- a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
++++ b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+@@ -960,6 +960,7 @@ public class CarpetOrgAdditionSettings {
+             RuleFactory.of("itemPickupRangeExpand", 0)
+                     .addCategories(RuleCategory.FEATURE)
+                     .addValidator(integer -> integer >= 0, () -> ValidatorFeedbacks.greaterThanOrEqual(0))
++                    .addValidator(integer -> integer <= 16, () -> ValidatorFeedbacks.lessThanOrEqual(16))
+                     .setHidden()
+                     .addOptions(0, 3, 5)
+                     .setLenient()
+@@ -1131,7 +1132,11 @@ public class CarpetOrgAdditionSettings {
+                 FAKE_PLAYER_SPAWN_MEMORY_LEAK_FIX.getKey(), COMMAND_MAIL.getKey(),
+                 SHULKER_BOX_STACKABLE.getKey(), MAX_BLOCK_PLACE_DISTANCE_SYNC_CLIENT.getKey(),
+                 DISPLAY_PLAYER_SUMMONER.getKey(), PLAYER_MANAGER_FORCE_COMMENT.getKey(),
+-                PLAYER_COMMAND_OPEN_PLAYER_INVENTORY_GCA_STYLE.getKey(), OPEN_PLAYER_INVENTORY.getKey());
++                PLAYER_COMMAND_OPEN_PLAYER_INVENTORY_GCA_STYLE.getKey(), OPEN_PLAYER_INVENTORY.getKey(),
++                APPLY_TOOL_EFFECTS_IMMEDIATELY.getKey(), TRUE_PEACEFUL_MODE.getKey(),
++                FAKE_PLAYER_AUTO_RESTOCK.getKey(), QUICK_SHULKER.getKey(),
++                ITEM_PICKUP_RANGE_EXPAND.getKey(), ITEM_PICKUP_RANGE_EXPAND_PLAYER_CONTROL.getKey(),
++                TOTEM_OF_UNDYING_INVINCIBLE_TIME.getKey(), DISABLE_FURNACE_DROP_EXPERIENCE.getKey());
+         for (RuleContext<?> context : RULES) {
+             if (!supported.contains(context.rule().name())) continue;
+             if (context.shouldRegister()) {
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/AbstractFurnaceBlockEntityMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/AbstractFurnaceBlockEntityMixin.java
+index 0fd481122f24670cde956e17298289cc7b558495..b33844edb6dd68e12cf0b160b56da47b65b9bd42 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/AbstractFurnaceBlockEntityMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/AbstractFurnaceBlockEntityMixin.java
+@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(AbstractFurnaceBlockEntity.class)
+ public class AbstractFurnaceBlockEntityMixin {
+-    @Inject(method = "createExperience", at = @At("HEAD"), cancellable = true)
++    @Inject(method = "createExperience", at = @At(value = "INVOKE", target = "Lorg/bukkit/event/block/BlockExpEvent;getExpToDrop()I"), cancellable = true)
+     private static void dropExperience(CallbackInfo ci) {
+         if (CarpetOrgAdditionSettings.DISABLE_FURNACE_DROP_EXPERIENCE.value()) {
+             ci.cancel();
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/LivingEntityMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/LivingEntityMixin.java
+index 9ac03b53597c976abbeb905e9dc435c7d2c588f5..4e7607be96ef10fd1361c3eedab439833e7141b6 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/LivingEntityMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/LivingEntityMixin.java
+@@ -3,6 +3,10 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import net.minecraft.world.effect.MobEffectInstance;
++import net.minecraft.world.effect.MobEffects;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+ import boat.carpetorgaddition.rule.value.BetterTotemOfUndying;
+ import boat.carpetorgaddition.util.InventoryUtils;
+ import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+@@ -25,6 +29,13 @@ public abstract class LivingEntityMixin {
+     @Unique
+     protected final ScopedValue<MutableBoolean> useTotemOfUndying = ScopedValue.newInstance();
+ 
++    @Inject(method = "checkTotemDeathProtection", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;broadcastEntityEvent(Lnet/minecraft/world/entity/Entity;B)V"))
++    private void setInvincibleTime(CallbackInfoReturnable<Boolean> cir, @Local(name = "protectionItem") ItemStack protectionItem) {
++        if (protectionItem != null && CarpetOrgAdditionSettings.TOTEM_OF_UNDYING_INVINCIBLE_TIME.value()) {
++            ((LivingEntity) (Object) this).addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 40, 4));
++        }
++    }
++
+     // Paper decides whether to consume a totem after EntityResurrectEvent. Never reserve one by splitting before the event.
+     @org.spongepowered.asm.mixin.injection.ModifyArg(method = "checkTotemDeathProtection",
+             at = @At(value = "INVOKE", target = "Lorg/bukkit/event/entity/EntityResurrectEvent;setCancelled(Z)V"))
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/PlayerEntityMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/PlayerEntityMixin.java
+index 84c1245e2632ced6194372001d30cef4f990e1c5..24af18c80545c36fcb11a41ce0039746918a8ee2 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/PlayerEntityMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/PlayerEntityMixin.java
+@@ -3,6 +3,12 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import ca.spottedleaf.moonrise.common.util.TickThread;
++import com.llamalad7.mixinextras.sugar.Local;
++import net.minecraft.server.level.ServerPlayer;
++import net.minecraft.world.entity.item.ItemEntity;
++import net.minecraft.world.phys.AABB;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+ import boat.carpetorgaddition.rule.RuleUtils;
+ import boat.carpetorgaddition.util.ServerUtils;
+ import net.minecraft.world.entity.player.Player;
+@@ -23,6 +29,38 @@ public abstract class PlayerEntityMixin {
+     @Unique
+     private final Player thisPlayer = (Player) (Object) this;
+ 
++    @Unique
++    private boolean org$updatingTool;
++
++    @Inject(method = "getDestroySpeed", at = @At("HEAD"))
++    private void getBlockBreakingSpeed(CallbackInfoReturnable<Float> cir) {
++        if (!CarpetOrgAdditionSettings.APPLY_TOOL_EFFECTS_IMMEDIATELY.value() || this.org$updatingTool
++                || !(this.thisPlayer instanceof ServerPlayer player) || !TickThread.isTickThreadFor(player)) return;
++        this.org$updatingTool = true;
++        try {
++            player.detectEquipmentUpdates();
++        } finally {
++            this.org$updatingTool = false;
++        }
++    }
++
++    @Inject(method = "aiStep", at = @At(value = "INVOKE", target = "Ljava/util/List;isEmpty()Z"))
++    private void pickupItem(CallbackInfo ci, @Local(name = "pickupArea") AABB pickupArea) {
++        if (CarpetOrgAdditionSettings.ITEM_PICKUP_RANGE_EXPAND.value() == 0
++                || !(this.thisPlayer instanceof ServerPlayer player) || !TickThread.isTickThreadFor(player)) return;
++        int range = CarpetOrgAdditionSettings.ITEM_PICKUP_RANGE_EXPAND.value(player);
++        if (range <= 0 || range > 16) return;
++        AABB expanded = pickupArea.inflate(range);
++        var level = player.level();
++        if (!TickThread.isTickThreadFor(level, expanded)) return;
++        // Vanilla already attempted pickup in the original area, including cancelled events.
++        for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, expanded)) {
++            if (player.isRemoved() || player.level() != level) break;
++            if (TickThread.isTickThreadFor(item) && !item.isRemoved() && item.level() == level
++                    && !item.getBoundingBox().intersects(pickupArea)) item.playerTouch(player);
++        }
++    }
++
+     // 血量不满时也可以进食
+     @Inject(method = "canEat", at = @At("HEAD"), cancellable = true)
+     private void canEat(boolean canAlwaysEat, CallbackInfoReturnable<Boolean> cir) {
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/ItemStackMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/ItemStackMixin.java
+index 9fe64d20023424e48f16c58dab3ebc99c28cc492..63b1e6fe6de8ec8c764ff1d93297dc6fa9ceb9c3 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/ItemStackMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/ItemStackMixin.java
+@@ -3,52 +3,37 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import boat.carpetorgaddition.periodic.fakeplayer.action.FakePlayerActionManager;
+ import boat.carpetorgaddition.util.InventoryUtils;
+ import boat.carpetorgaddition.wheel.inventory.PlayerStorageInventory;
+ import carpet.patches.EntityPlayerMPFake;
+ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+-import com.llamalad7.mixinextras.sugar.Local;
+-import net.minecraft.server.level.ServerLevel;
+-import net.minecraft.server.level.ServerPlayer;
++import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+ import net.minecraft.world.InteractionHand;
+ import net.minecraft.world.entity.EquipmentSlot;
+ import net.minecraft.world.entity.LivingEntity;
+ import net.minecraft.world.item.Item;
+ import net.minecraft.world.item.ItemStack;
+-import org.jspecify.annotations.Nullable;
+ import org.spongepowered.asm.mixin.Mixin;
+-import org.spongepowered.asm.mixin.Unique;
+-import org.spongepowered.asm.mixin.injection.At;
+-
+-import java.util.function.Consumer;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(ItemStack.class)
+ public class ItemStackMixin {
+-    @Unique
+-    private static final ScopedValue<ItemStack> SELF_COPY = ScopedValue.newInstance();
+-
+-    @WrapOperation(method = "hurtAndBreak(ILnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/EquipmentSlot;)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;hurtAndBreak(ILnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;Ljava/util/function/Consumer;)V"))
+-    private void hurtAndBreak(ItemStack instance, int amount, ServerLevel level, @Nullable ServerPlayer player, Consumer<Item> onBreak, Operation<Void> original) {
+-        ScopedValue.where(SELF_COPY, ((ItemStack) (Object) this).copy()).run(() -> original.call(instance, amount, level, player, onBreak));
+-    }
+-
+-    @WrapOperation(method = "lambda$hurtAndBreak$0", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;onEquippedItemBroken(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/EquipmentSlot;)V"))
+-    private static void restock(LivingEntity instance, ItemStack brokenItem, EquipmentSlot inSlot, Operation<Void> original, @Local(argsOnly = true, name = "owner") LivingEntity owner) {
+-        original.call(instance, brokenItem, inSlot);
+-        if (FakePlayerActionManager.IN_ACTION.orElse(false)) {
++    @WrapMethod(method = "hurtAndBreak(ILnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/EquipmentSlot;Z)V")
++    private void hurtAndBreak(int amount, LivingEntity owner, EquipmentSlot slot, boolean force, Operation<Void> original) {
++        if (!(owner instanceof EntityPlayerMPFake fakePlayer) || !CarpetOrgAdditionSettings.FAKE_PLAYER_AUTO_RESTOCK.value()
++                || (slot != EquipmentSlot.MAINHAND && slot != EquipmentSlot.OFFHAND)
++                || !TickThread.isTickThreadFor(fakePlayer) || FakePlayerActionManager.IN_ACTION.orElse(false)
++                || owner.getItemBySlot(slot) != (Object) this || owner.getItemBySlot(slot).isEmpty()) {
++            original.call(amount, owner, slot, force);
+             return;
+         }
+-        if (CarpetOrgAdditionSettings.FAKE_PLAYER_AUTO_RESTOCK.value() && owner instanceof EntityPlayerMPFake fakePlayer && SELF_COPY.isBound()) {
+-            ItemStack selfCopy = SELF_COPY.get();
+-            PlayerStorageInventory inventory = PlayerStorageInventory.of(fakePlayer);
+-            InteractionHand hand = inSlot == EquipmentSlot.MAINHAND ? InteractionHand.MAIN_HAND : (inSlot == EquipmentSlot.OFFHAND ? InteractionHand.OFF_HAND : null);
+-            if (hand == null) {
+-                return;
+-            }
+-            inventory.replenish(hand, itemStack -> itemStack.is(selfCopy.getItem()) && !InventoryUtils.isFragileWithMending(itemStack));
++        Item item = owner.getItemBySlot(slot).getItem();
++        original.call(amount, owner, slot, force);
++        InteractionHand hand = slot == EquipmentSlot.MAINHAND ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
++        if (!fakePlayer.isRemoved() && ((ItemStack) (Object) this).isEmpty() && fakePlayer.getItemInHand(hand).isEmpty()) {
++            PlayerStorageInventory.of(fakePlayer).replenish(hand, stack -> stack.is(item) && !InventoryUtils.isFragileWithMending(stack));
+         }
+     }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/LivingEntityMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/LivingEntityMixin.java
+index 19f04537a6f47bb549744e61d5670c5688c0eb8c..b28aae0984cf1509c1708840a12910da7ff19e0c 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/LivingEntityMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/LivingEntityMixin.java
+@@ -3,6 +3,7 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import boat.carpetorgaddition.periodic.fakeplayer.action.FakePlayerActionManager;
+ import boat.carpetorgaddition.util.InventoryUtils;
+ import boat.carpetorgaddition.wheel.inventory.PlayerStorageInventory;
+@@ -10,60 +11,48 @@ import carpet.patches.EntityPlayerMPFake;
+ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+-import com.llamalad7.mixinextras.sugar.Local;
+ import net.minecraft.world.InteractionHand;
+ import net.minecraft.world.entity.LivingEntity;
+ import net.minecraft.world.item.ItemStack;
+ import org.spongepowered.asm.mixin.Mixin;
+-import org.spongepowered.asm.mixin.Shadow;
+ import org.spongepowered.asm.mixin.Unique;
+ import org.spongepowered.asm.mixin.injection.At;
+-import org.spongepowered.asm.mixin.injection.Inject;
+-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(LivingEntity.class)
+ public abstract class LivingEntityMixin {
+-    @Shadow
+-    public abstract ItemStack getItemInHand(InteractionHand hand);
+-
+-    @Unique
+-    private ItemStack useItemCopy = null;
+-
+-    @Inject(method = "completeUsingItem", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;finishUsingItem(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;)Lnet/minecraft/world/item/ItemStack;"))
+-    private void beforeCompletion(CallbackInfo ci, @Local(name = "hand") InteractionHand hand) {
+-        this.useItemCopy = this.getItemInHand(hand).copy();
+-    }
+-
+     @WrapMethod(method = "completeUsingItem")
+     private void afterCompletion(Operation<Void> original) {
+-        try {
++        if (!((Object) this instanceof EntityPlayerMPFake player) || !CarpetOrgAdditionSettings.FAKE_PLAYER_AUTO_RESTOCK.value()
++                || !TickThread.isTickThreadFor(player) || !player.isUsingItem() || FakePlayerActionManager.IN_ACTION.orElse(false)) {
+             original.call();
+-        } finally {
+-            this.useItemCopy = null;
++            return;
+         }
+-    }
+-
+-    @WrapOperation(method = "completeUsingItem", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;setItemInHand(Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/item/ItemStack;)V"))
+-    private void completeUsingItem(LivingEntity instance, InteractionHand hand, ItemStack itemStack, Operation<Void> original) {
+-        if (instance instanceof EntityPlayerMPFake fakePlayer) {
+-            ItemStack copy = this.useItemCopy;
+-            if (copy != null && this.restock(copy, fakePlayer.getItemInHand(hand), hand, fakePlayer)) {
+-                PlayerStorageInventory inventory = PlayerStorageInventory.of(fakePlayer);
+-                inventory.insertWithInventoryPriority(itemStack);
+-                return;
+-            }
++        InteractionHand hand = player.getUsedItemHand();
++        ItemStack copy = player.getItemInHand(hand).copy();
++        original.call();
++        ItemStack remaining = player.getItemInHand(hand);
++        // Keep Paper's replacement (e.g. an empty bucket) and respect cancelled consumption.
++        if (!player.isRemoved() && !copy.isEmpty() && (remaining.isEmpty()
++                || (remaining.getCount() < copy.getCount() && InventoryUtils.canMerge(copy, remaining)))) {
++            this.restock(copy, remaining, hand, player);
+         }
+-        original.call(instance, hand, itemStack);
+     }
+ 
+     @WrapOperation(method = "checkTotemDeathProtection", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;shrink(I)V"))
+-    private void restock(ItemStack instance, int amount, Operation<Void> original, @Local(name = "hand") InteractionHand hand) {
+-        ItemStack copy = instance.copy();
+-        original.call(instance, amount);
+-        if ((Object) this instanceof EntityPlayerMPFake fakePlayer) {
+-            this.restock(copy, instance, hand, fakePlayer);
++    private void restock(ItemStack instance, int amount, Operation<Void> original) {
++        if ((Object) this instanceof EntityPlayerMPFake player && CarpetOrgAdditionSettings.FAKE_PLAYER_AUTO_RESTOCK.value()
++                && TickThread.isTickThreadFor(player) && !FakePlayerActionManager.IN_ACTION.orElse(false)) {
++            for (InteractionHand hand : InteractionHand.values()) {
++                if (player.getItemInHand(hand) == instance) {
++                    ItemStack copy = instance.copy();
++                    original.call(instance, amount);
++                    this.restock(copy, instance, hand, player);
++                    return;
++                }
++            }
+         }
++        original.call(instance, amount);
+     }
+ 
+     @Unique
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/ServerPlayerGameModeMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/ServerPlayerGameModeMixin.java
+index 50e830d2079e81253437b59f377bc449efe12c3d..a5f8ff28ae0dc6f2be022d280425d42ccddb21f7 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/ServerPlayerGameModeMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/fakeplayerautorestock/ServerPlayerGameModeMixin.java
+@@ -3,6 +3,7 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import boat.carpetorgaddition.periodic.fakeplayer.action.FakePlayerActionManager;
+ import boat.carpetorgaddition.util.InventoryUtils;
+ import boat.carpetorgaddition.wheel.inventory.PlayerStorageInventory;
+@@ -30,17 +31,19 @@ public class ServerPlayerGameModeMixin {
+ 
+     @WrapMethod(method = "useItem")
+     private InteractionResult useItem(ServerPlayer player, Level level, ItemStack itemStack, InteractionHand hand, Operation<InteractionResult> original) {
+-        ItemStack copy = itemStack.copy();
++        ItemStack copy = player instanceof EntityPlayerMPFake && CarpetOrgAdditionSettings.FAKE_PLAYER_AUTO_RESTOCK.value()
++                && TickThread.isTickThreadFor(player) && !FakePlayerActionManager.IN_ACTION.orElse(false) ? itemStack.copy() : ItemStack.EMPTY;
+         InteractionResult result = original.call(player, level, itemStack, hand);
+-        this.restock(copy, itemStack, hand, result);
++        if (!copy.isEmpty() && !player.isRemoved()) this.restock(copy, player.getItemInHand(hand), hand, result);
+         return result;
+     }
+ 
+     @WrapMethod(method = "useItemOn")
+     private InteractionResult useItemOn(ServerPlayer player, Level level, ItemStack itemStack, InteractionHand hand, BlockHitResult hitResult, Operation<InteractionResult> original) {
+-        ItemStack copy = itemStack.copy();
++        ItemStack copy = player instanceof EntityPlayerMPFake && CarpetOrgAdditionSettings.FAKE_PLAYER_AUTO_RESTOCK.value()
++                && TickThread.isTickThreadFor(player) && !FakePlayerActionManager.IN_ACTION.orElse(false) ? itemStack.copy() : ItemStack.EMPTY;
+         InteractionResult result = original.call(player, level, itemStack, hand, hitResult);
+-        this.restock(copy, itemStack, hand, result);
++        if (!copy.isEmpty() && !player.isRemoved()) this.restock(copy, player.getItemInHand(hand), hand, result);
+         return result;
+     }
+ 
+@@ -51,6 +54,7 @@ public class ServerPlayerGameModeMixin {
+             return;
+         }
+         if (CarpetOrgAdditionSettings.FAKE_PLAYER_AUTO_RESTOCK.value() && this.player instanceof EntityPlayerMPFake && result.consumesAction()) {
++            if (!itemStack.isEmpty() && !itemStack.is(copy.getItem())) return;
+             PlayerStorageInventory inventory = PlayerStorageInventory.of(this.player);
+             if (InventoryUtils.isFragileWithMending(itemStack)) {
+                 inventory.replenish(hand, stack -> stack.is(itemStack.getItem()) && !InventoryUtils.isFragileWithMending(stack));
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ItemMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ItemMixin.java
+index 5fb60eb9189e132d5e7c26d6a96c122c164c1c8d..8a998c1b19de086718e5a3de883ed2e38b245444 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ItemMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ItemMixin.java
+@@ -3,6 +3,7 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import boat.carpetorgaddition.util.InventoryUtils;
+ import boat.carpetorgaddition.wheel.predicate.ItemStackPredicate;
+ import net.minecraft.util.Prediction;
+@@ -24,11 +25,12 @@ public class ItemMixin {
+     @Inject(method = "overrideStackedOnOther", at = @At("HEAD"), cancellable = true)
+     private void onStackClicked(ItemStack self, Slot slot, ClickAction clickAction, Player player, CallbackInfoReturnable<Boolean> cir) {
+         // 使用潜影盒单击物品
+-        if (CarpetOrgAdditionSettings.QUICK_SHULKER.value()) {
++        if (CarpetOrgAdditionSettings.QUICK_SHULKER.value() && !player.isSpectator() && TickThread.isTickThreadFor(player)
++                && player.containerMenu == player.inventoryMenu && slot.container == player.getInventory()) {
+             if (clickAction == ClickAction.PRIMARY || self.isEmpty()) {
+                 return;
+             }
+-            if (InventoryUtils.isOperableShulkerBox(self)) {
++            if (InventoryUtils.isOperableShulkerBox(self) && slot.allowModification(player)) {
+                 ItemStack slotStack = slot.getItem();
+                 if (slotStack.isEmpty()) {
+                     ItemStack first = InventoryUtils.getFirstItemStack(self);
+@@ -70,7 +72,8 @@ public class ItemMixin {
+     @Inject(method = "overrideOtherStackedOnMe", at = @At("HEAD"), cancellable = true)
+     private void onClicked(ItemStack self, ItemStack other, Slot slot, ClickAction clickAction, Player player, SlotAccess carriedItem, CallbackInfoReturnable<Boolean> cir) {
+         // 使用物品单击潜影盒
+-        if (CarpetOrgAdditionSettings.QUICK_SHULKER.value()) {
++        if (CarpetOrgAdditionSettings.QUICK_SHULKER.value() && !player.isSpectator() && TickThread.isTickThreadFor(player)
++                && player.containerMenu == player.inventoryMenu && slot.container == player.getInventory()) {
+             if (clickAction == ClickAction.PRIMARY || self.isEmpty()) {
+                 return;
+             }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ScreenHandlerMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ScreenHandlerMixin.java
+index 248e1eda4fa85af74c9334c26042573f53ce155c..5abb2dd2b939493f18b8d2e17d7f9ab3b7b46f04 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ScreenHandlerMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ScreenHandlerMixin.java
+@@ -3,8 +3,8 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import boat.carpetorgaddition.util.InventoryUtils;
+-import boat.carpetorgaddition.util.MathUtils;
+ import boat.carpetorgaddition.util.PlayerUtils;
+ import boat.carpetorgaddition.wheel.MenuController;
+ import net.minecraft.core.NonNullList;
+@@ -37,13 +37,17 @@ public abstract class ScreenHandlerMixin {
+ 
+     @Inject(method = "clicked", at = @At("HEAD"), cancellable = true)
+     private void onSlotClick(int slotIndex, int buttonNum, ContainerInput containerInput, Player player, CallbackInfo ci) {
+-        if (CarpetOrgAdditionSettings.QUICK_SHULKER.value() && MathUtils.isInRange(0, this.slots.size(), slotIndex) && containerInput == ContainerInput.PICKUP && buttonNum == MenuController.PICKUP_RIGHT_CLICK) {
++        if (CarpetOrgAdditionSettings.QUICK_SHULKER.value() && slotIndex >= 0 && slotIndex < this.slots.size()
++                && player instanceof ServerPlayer serverPlayer && TickThread.isTickThreadFor(player) && !player.isSpectator()
++                && player.containerMenu == (Object) this && player.containerMenu == player.inventoryMenu
++                && this.getSlot(slotIndex).container == player.getInventory() && this.getSlot(slotIndex).allowModification(player)
++                && containerInput == ContainerInput.PICKUP && buttonNum == MenuController.PICKUP_RIGHT_CLICK) {
+             ItemStack stack = this.getSlot(slotIndex).getItem();
+             if (this.canOpenShulker() && InventoryUtils.isOperableShulkerBox(stack) && this.getCarried().isEmpty()) {
+                 // 创造模式物品栏是一个客户端屏幕，因此点击潜影盒不会打开物品栏
+-                if (player instanceof ServerPlayer) {
+-                    PlayerUtils.openShulkerScreenHandler((ServerPlayer) player, stack);
+-                }
++                PlayerUtils.openShulkerScreenHandler(serverPlayer, stack);
++                // Paper resumes the current menu after a click, which is now the shulker.
++                if (player.containerMenu != player.inventoryMenu) player.inventoryMenu.resumeRemoteUpdates();
+                 ci.cancel();
+             }
+         }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ServerPlayerInteractionManagerMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ServerPlayerInteractionManagerMixin.java
+index e6b9f56b982ee314f8582f45edd95103a7936a5f..8daa0a137f4b998367dcde8c5ea0320b94afd8ea 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ServerPlayerInteractionManagerMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/quickshulker/ServerPlayerInteractionManagerMixin.java
+@@ -3,6 +3,7 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import ca.spottedleaf.moonrise.common.util.TickThread;
+ import boat.carpetorgaddition.util.InventoryUtils;
+ import boat.carpetorgaddition.util.PlayerUtils;
+ import net.minecraft.server.level.ServerPlayer;
+@@ -21,7 +22,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+ public class ServerPlayerInteractionManagerMixin {
+     @Inject(method = "useItem", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;use(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;"), cancellable = true)
+     private void interactItem(ServerPlayer player, Level level, ItemStack itemStack, InteractionHand hand, CallbackInfoReturnable<InteractionResult> cir) {
+-        if (itemStack.isEmpty()) {
++        if (itemStack.isEmpty() || player.isSpectator() || !TickThread.isTickThreadFor(player)
++                || player.containerMenu != player.inventoryMenu || player.getItemInHand(hand) != itemStack) {
+             return;
+         }
+         if (CarpetOrgAdditionSettings.QUICK_SHULKER.value() && InventoryUtils.isShulkerBoxItem(itemStack) && itemStack.getCount() == 1) {
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/screen/QuickShulkerScreenHandler.java b/src/main/java/boat/carpetorgaddition/wheel/screen/QuickShulkerScreenHandler.java
+index 6bad874ae30cd5b2c62254b1b903abab4a0d8882..deda8b18db938aaae9e05ae14b7cc30ad69eea69 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/screen/QuickShulkerScreenHandler.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/screen/QuickShulkerScreenHandler.java
+@@ -3,7 +3,6 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
+-import boat.carpetorgaddition.util.MathUtils;
+ import boat.carpetorgaddition.wheel.MenuController;
+ import boat.carpetorgaddition.wheel.inventory.ContainerComponentInventory;
+ import carpet.patches.EntityPlayerMPFake;
+@@ -58,8 +57,11 @@ public class QuickShulkerScreenHandler extends ShulkerBoxMenu implements Unavail
+ 
+     @Override
+     public void clicked(int slotIndex, int button, @NonNull ContainerInput input, @NonNull Player player) {
+-        if (MathUtils.isInRange(this.from(), this.to(), slotIndex)) {
+-            if (button == MenuController.PICKUP_RIGHT_CLICK) {
++        if (!this.stillValid(player)) return;
++        if (input == ContainerInput.SWAP && (button == Inventory.SLOT_OFFHAND || (button >= 0 && button < 9))
++                && player.getInventory().getItem(button) == this.shulkerBox) return;
++        if (slotIndex >= 0 && slotIndex == this.shulkerSlotIndex) {
++            if (input == ContainerInput.PICKUP && button == MenuController.PICKUP_RIGHT_CLICK) {
+                 ItemStack cursorStack = this.getCarried();
+                 // 光标物品是否可以放入潜影盒
+                 if (cursorStack.getItem().canFitInsideContainerItems()) {
+@@ -74,7 +76,9 @@ public class QuickShulkerScreenHandler extends ShulkerBoxMenu implements Unavail
+ 
+     @Override
+     public boolean stillValid(@NonNull Player player) {
+-        if (this.shulkerBox.isEmpty()) {
++        if (player != this.player || this.shulkerBox.isEmpty()) return false;
++        if (this.shulkerSlotIndex < 0 ? player.getOffhandItem() != this.shulkerBox
++                : this.getSlot(this.shulkerSlotIndex).getItem() != this.shulkerBox) {
+             return false;
+         }
+         return canUseQuickShulker() && this.shulkerBox.getCount() == 1 && this.predicate.test(player) && super.stillValid(player);
+@@ -105,7 +109,7 @@ public class QuickShulkerScreenHandler extends ShulkerBoxMenu implements Unavail
+ 
+     public static boolean isOpenedShulkerBox(ServerPlayer player, ItemStack itemStack) {
+         if (player.containerMenu instanceof QuickShulkerScreenHandler screenHandler) {
+-            return itemStack != screenHandler.getShulkerBox();
++            return itemStack == screenHandler.getShulkerBox();
+         }
+         return false;
+     }

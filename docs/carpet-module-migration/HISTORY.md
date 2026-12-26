@@ -445,3 +445,23 @@ A player tested the following rules in survival on a local server. The last two 
 | `customPiglinBarteringTime` | Setting the duration to 20 ticks shortened the adult piglin's inspection to about one second. |
 | `disableOpenOrWaterDetection`, `disableWaterFreezes` | The small pool passed the open-water check and the snowy water source failed the freezing check. |
 | `disableBatCanSpawn` | In the same dark room with a fixed seed, 35 of 64 spawn checks passed with the rule off and none passed with it on. |
+
+## 2026-12-26 ORG interactions, commands and optional rules on Folia
+
+Patches 0010 through 0013 add 60 regular rules and eight optional rules to the previous 26. The native ORG Mixin configuration gains 56 entries, including accessors. The default full build registers 86 rules. Opting into hidden functions exposes 94 and leaves their individual defaults unchanged.
+
+| Patch | Scope |
+|---|---|
+| 0010 | Adapt mining, beacon range, reach, trading, pearl damage and fake player recovery to the server's interaction and login paths. |
+| 0011 | Register gameplay commands and permissions. Respect Paper drop and death events, inventory limits and Folia ownership when handling players and mobs. |
+| 0012 | Run player tasks on the owning region and reject remote access where required. Integrate fake player actions and menus, mail, navigation, item shadows, totems and shulker stacking. |
+| 0013 | Support immediate tool effects, hostile targeting control, fake player restocking, quick shulkers, pickup range and its personal override, totem resistance and furnace experience suppression. Lock the source slot while a quick shulker is open and skip expanded pickup scans outside the owning region. |
+
+### Verification
+
+- On JDK 25, `importExtendRepos` applied all 13 patches against ORG `1c66fe69`. Replaying the series in an isolated Git index reproduced every imported tree. `createPaperclipJar` and `verifyLangFiles` passed with cached base inputs.
+- The same launcher passed default full, opt-in full and Carpet-disabled base runs. Local probes checked ownership, event cancellation and item conservation. The opt-in run passed 97 additional checks across the eight hidden rules.
+- A player completed a local test session across 32 stations. The server recorded a fake player save and recall at the same position, a seven-brick mail delivery, and four shared stones in each hand after placement. Removing the item shadow left four stones in the main hand and none in the offhand.
+- The support test isolated shape updates from neighbor notifications. With `simpleUpdateSkipper` enabled, all three redstone components survived the shape update alone. Normal glass removal still dropped them. A complete update skipper machine, sustained relog memory use and concurrent multi-region load remain unverified.
+
+Keep `forceRestock`, `autoSyncPlayerStatus`, `experienceOrbMerge` and `noToolBreak` unregistered pending separate inventory, synchronization, experience and durability checks.

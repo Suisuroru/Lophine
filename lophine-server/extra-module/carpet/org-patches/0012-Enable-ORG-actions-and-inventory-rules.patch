@@ -1,0 +1,1147 @@
+diff --git a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+index 447885df30dccfa130c653753ba7a264d7938353..831515c6690fca3f0a48f0980cd008cb6c9d5ad4 100644
+--- a/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
++++ b/src/main/java/boat/carpetorgaddition/CarpetOrgAdditionSettings.java
+@@ -1121,7 +1121,17 @@ public class CarpetOrgAdditionSettings {
+                 VILLAGER_VOID_TRADING.getKey(), FAKE_PLAYER_KEEP_INVENTORY.getKey(),
+                 FAKE_PLAYER_KEEP_INVENTORY_CONDITION.getKey(), PLAYER_COMMAND_CLOSE_SCREEN.getKey(),
+                 PLAYER_COMMAND_SUMMON_MANNEQUIN.getKey(), PLAYER_COMMAND_TELEPORT_FAKE_PLAYER.getKey(),
+-                PLAYER_DROPS_NOT_DESPAWNING.getKey(), BLOCK_DROPS_DIRECTLY_ENTER_INVENTORY.getKey());
++                PLAYER_DROPS_NOT_DESPAWNING.getKey(), BLOCK_DROPS_DIRECTLY_ENTER_INVENTORY.getKey(),
++                COMMAND_ITEM_SHADOWING.getKey(), COMMAND_SPECTATOR.getKey(),
++                COMMAND_LOCATIONS.getKey(), CAN_MINE_SPAWNER.getKey(),
++                FAKE_PLAYER_ACTION_KEEP_ITEM.getKey(), BETTER_TOTEM_OF_UNDYING.getKey(),
++                COMMAND_PLAYER_ACTION.getKey(), FAKE_PLAYER_SHULKER_BOX_ITEM_HANDLING.getKey(),
++                QUICK_SETTING_FAKE_PLAYER_CRAFT.getKey(), COMMAND_PLAYER_MANAGER.getKey(),
++                COMMAND_NAVIGATE.getKey(), FAKE_PLAYER_MAX_ITEM_OPERATION_COUNT.getKey(),
++                FAKE_PLAYER_SPAWN_MEMORY_LEAK_FIX.getKey(), COMMAND_MAIL.getKey(),
++                SHULKER_BOX_STACKABLE.getKey(), MAX_BLOCK_PLACE_DISTANCE_SYNC_CLIENT.getKey(),
++                DISPLAY_PLAYER_SUMMONER.getKey(), PLAYER_MANAGER_FORCE_COMMENT.getKey(),
++                PLAYER_COMMAND_OPEN_PLAYER_INVENTORY_GCA_STYLE.getKey(), OPEN_PLAYER_INVENTORY.getKey());
+         for (RuleContext<?> context : RULES) {
+             if (!supported.contains(context.rule().name())) continue;
+             if (context.shouldRegister()) {
+diff --git a/src/main/java/boat/carpetorgaddition/command/CommandRegister.java b/src/main/java/boat/carpetorgaddition/command/CommandRegister.java
+index e800bde5bc1d4db11cda24e3e46db2d454a02e97..9dae9c7f906efd9447933d422c2ca5564706ef99 100644
+--- a/src/main/java/boat/carpetorgaddition/command/CommandRegister.java
++++ b/src/main/java/boat/carpetorgaddition/command/CommandRegister.java
+@@ -20,6 +20,13 @@ public class CommandRegister {
+         register(new KillMeCommand(dispatcher, access));
+         register(new RuleSearchCommand(dispatcher, access));
+         register(new CreeperCommand(dispatcher, access));
++        register(new ItemShadowingCommand(dispatcher, access));
++        register(new SpectatorCommand(dispatcher, access));
++        register(new LocationsCommand(dispatcher, access));
++        register(new NavigatorCommand(dispatcher, access));
++        register(new MailCommand(dispatcher, access));
++        register(new PlayerActionCommand(dispatcher, access));
++        register(new PlayerManagerCommand(dispatcher, access));
+         register(new OrangeCommand(dispatcher, access));
+     }
+ 
+diff --git a/src/main/java/boat/carpetorgaddition/command/MailCommand.java b/src/main/java/boat/carpetorgaddition/command/MailCommand.java
+index 514001dfafe324df057050d28053e3ab255848e2..4f4ad67bd5bd92693bad213cbdc0f5b02ab1546c 100644
+--- a/src/main/java/boat/carpetorgaddition/command/MailCommand.java
++++ b/src/main/java/boat/carpetorgaddition/command/MailCommand.java
+@@ -311,6 +311,7 @@ public class MailCommand extends AbstractServerCommand {
+         if (CarpetOrgAddition.isDebugMode()) {
+             return;
+         }
++        CommandUtils.requireOwner(targetPlayer);
+         if (sourcePlayer == targetPlayer || targetPlayer instanceof EntityPlayerMPFake) {
+             throw CommandUtils.createException(SEND.then("check_player").translate());
+         }
+diff --git a/src/main/java/boat/carpetorgaddition/command/NavigatorCommand.java b/src/main/java/boat/carpetorgaddition/command/NavigatorCommand.java
+index b6882b6a72fc185644e63acf0ff0ad0aa1d9a890..858ba08e81f15916d07cf40d0bc7c69f3ab70a75 100644
+--- a/src/main/java/boat/carpetorgaddition/command/NavigatorCommand.java
++++ b/src/main/java/boat/carpetorgaddition/command/NavigatorCommand.java
+@@ -95,6 +95,7 @@ public class NavigatorCommand extends AbstractServerCommand {
+     private int navigateToEntity(CommandContext<CommandSourceStack> context, boolean isContinue, String arguments) throws CommandSyntaxException {
+         ServerPlayer player = CommandUtils.getSourcePlayer(context);
+         Entity entity = EntityArgument.getEntity(context, arguments);
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(entity)) throw EntityArgument.NO_ENTITIES_FOUND.create();
+         // 如果目标是玩家，广播消息
+         TextBuilder builder = TextBuilder.of(START_NAVIGATION.translate(player.getDisplayName(), entity.getDisplayName()));
+         PlayerComponentCoordinator.of(player).getNavigatorManager().setNavigator(entity, isContinue);
+@@ -131,7 +132,7 @@ public class NavigatorCommand extends AbstractServerCommand {
+         MinecraftServer server = context.getSource().getServer();
+         for (ServerLevel world : server.getAllLevels()) {
+             Entity entity = world.getEntity(uuid);
+-            if (entity == null) {
++            if (entity == null || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(entity)) {
+                 continue;
+             }
+             PlayerComponentCoordinator.of(player).getNavigatorManager().setNavigator(entity, false);
+diff --git a/src/main/java/boat/carpetorgaddition/command/PlayerManagerCommand.java b/src/main/java/boat/carpetorgaddition/command/PlayerManagerCommand.java
+index 69475382c9715a911cca41972799f85b5e71945a..598d2b24d9a1cbdb1e748c56621079b7fdfef669 100644
+--- a/src/main/java/boat/carpetorgaddition/command/PlayerManagerCommand.java
++++ b/src/main/java/boat/carpetorgaddition/command/PlayerManagerCommand.java
+@@ -985,7 +985,7 @@ public class PlayerManagerCommand extends AbstractServerCommand {
+                     // 目标玩家不是假玩家
+                     CommandUtils.requireFakePlayer(player);
+                 }
+-                manager.addTask(new ReLoginTask((EntityPlayerMPFake) player, interval, server, source));
++                manager.addTask(new ReLoginTask((EntityPlayerMPFake) CommandUtils.requireOwner(player), interval, server, source));
+             } else {
+                 // 修改周期时间
+                 optional.get().setInterval(interval);
+@@ -1142,7 +1142,7 @@ public class PlayerManagerCommand extends AbstractServerCommand {
+         PlayerList playerManager = server.getPlayerList();
+         for (int i = start; i <= end; i++) {
+             ServerPlayer player = playerManager.getPlayerByName(prefix + i);
+-            if (player instanceof EntityPlayerMPFake fakePlayer) {
++            if (player instanceof EntityPlayerMPFake fakePlayer && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(fakePlayer)) {
+                 EntityPlayerActionPack actionPack = ((ServerPlayerInterface) fakePlayer).getActionPack();
+                 actionPack.drop(-2, true);
+                 count++;
+diff --git a/src/main/java/boat/carpetorgaddition/command/SpectatorCommand.java b/src/main/java/boat/carpetorgaddition/command/SpectatorCommand.java
+index 176cfa77f67c03126c281d72bd350a40c9754eb3..c3d66ebccfe50f7f58fc4c797a623abddd1a2b73 100644
+--- a/src/main/java/boat/carpetorgaddition/command/SpectatorCommand.java
++++ b/src/main/java/boat/carpetorgaddition/command/SpectatorCommand.java
+@@ -150,6 +150,7 @@ public class SpectatorCommand extends AbstractServerCommand {
+         // 检查玩家是不是旁观模式
+         requireSpectatorOrCreative(player);
+         Entity entity = EntityArgument.getEntity(context, "entity");
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(entity)) throw CommandUtils.createException(net.minecraft.network.chat.Component.literal("Target is in another region"));
+         WorldUtils.teleport(player, (ServerLevel) ServerUtils.getWorld(entity), entity.getX(), entity.getY(), entity.getZ(), entity.getYRot(), entity.getXRot());
+         // 发送命令反馈
+         MessageUtils.sendMessage(
+@@ -184,6 +185,7 @@ public class SpectatorCommand extends AbstractServerCommand {
+ 
+     private int spectateEntity(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+         Entity entity = EntityArgument.getEntity(context, "target");
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(entity)) throw CommandUtils.createException(net.minecraft.network.chat.Component.literal("Target is in another region"));
+         ServerPlayer player = CommandUtils.getSourcePlayer(context);
+         if (entity == player) {
+             throw new SimpleCommandExceptionType(Component.translatable("commands.spectate.self")).create();
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/command/ServerPlayerEntityMixin.java b/src/main/java/boat/carpetorgaddition/mixin/command/ServerPlayerEntityMixin.java
+index 25200b6a8618d94927c0f2fc5a0a49c898847bb5..ec48a350004ea65f9a3db2ecdd9d51c924a2c06f 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/command/ServerPlayerEntityMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/command/ServerPlayerEntityMixin.java
+@@ -121,11 +121,10 @@ public abstract class ServerPlayerEntityMixin extends LivingEntityMixin implemen
+         if (source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+             return false;
+         }
+-        return switch (CarpetOrgAdditionSettings.BETTER_TOTEM_OF_UNDYING.value()) {
+-            case VANILLA -> this.hasTotemOfUndyingInHand();
+-            case INVENTORY -> this.hasTotemOfUndyingInHandOrInventory();
+-            case INVENTORY_WITH_SHULKER_BOX -> this.hasTotemOfUndyingInHandOrInventoryWithShulkerBox();
+-        };
++        var mode = CarpetOrgAdditionSettings.BETTER_TOTEM_OF_UNDYING.value();
++        if (mode == boat.carpetorgaddition.rule.value.BetterTotemOfUndying.VANILLA) return this.hasTotemOfUndyingInHand();
++        if (mode == boat.carpetorgaddition.rule.value.BetterTotemOfUndying.INVENTORY) return this.hasTotemOfUndyingInHandOrInventory();
++        return this.hasTotemOfUndyingInHandOrInventoryWithShulkerBox();
+     }
+ 
+     @Unique
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/LivingEntityMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/LivingEntityMixin.java
+index 7d7eda3014cef4e4c355171e5c9956f38517e65c..9ac03b53597c976abbeb905e9dc435c7d2c588f5 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/LivingEntityMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/LivingEntityMixin.java
+@@ -5,150 +5,77 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
+ import boat.carpetorgaddition.rule.value.BetterTotemOfUndying;
+ import boat.carpetorgaddition.util.InventoryUtils;
+-import com.llamalad7.mixinextras.expression.Definition;
+-import com.llamalad7.mixinextras.expression.Expression;
+ import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+-import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+ import com.llamalad7.mixinextras.sugar.Local;
+ import com.llamalad7.mixinextras.sugar.ref.LocalRef;
+-import net.minecraft.core.NonNullList;
+ import net.minecraft.core.component.DataComponents;
+-import net.minecraft.world.damagesource.DamageSource;
+-import net.minecraft.world.effect.MobEffectInstance;
+-import net.minecraft.world.effect.MobEffects;
+-import net.minecraft.world.entity.EquipmentSlot;
+ import net.minecraft.world.entity.LivingEntity;
+ import net.minecraft.world.entity.player.Player;
+ import net.minecraft.world.item.ItemStack;
+ import net.minecraft.world.item.component.DeathProtection;
+ import org.apache.commons.lang3.mutable.MutableBoolean;
+-import org.jspecify.annotations.NonNull;
+-import org.jspecify.annotations.Nullable;
+-import org.objectweb.asm.Opcodes;
+-import org.spongepowered.asm.mixin.Final;
+ import org.spongepowered.asm.mixin.Mixin;
+-import org.spongepowered.asm.mixin.Shadow;
+ import org.spongepowered.asm.mixin.Unique;
+ import org.spongepowered.asm.mixin.injection.At;
+-import org.spongepowered.asm.mixin.injection.Inject;
+-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+ 
+-import java.util.ArrayList;
+-import java.util.Map;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(LivingEntity.class)
+ public abstract class LivingEntityMixin {
+-    @Shadow
+-    protected abstract @Nullable Map<EquipmentSlot, ItemStack> collectEquipmentChanges(Map<EquipmentSlot, ItemStack> lastEquipmentItems);
+-
+-    @Shadow
+-    @Final
+-    private Map<EquipmentSlot, ItemStack> lastEquipmentItems;
+     @Unique
+     protected final ScopedValue<MutableBoolean> useTotemOfUndying = ScopedValue.newInstance();
+-    @Unique
+-    private final LivingEntity self = (LivingEntity) (Object) this;
+-
+-    // 禁用伤害免疫
+-    @WrapOperation(method = "hurtServer", at = @At(value = "FIELD", target = "Lnet/minecraft/world/entity/LivingEntity;damageCooldownTime:I", opcode = Opcodes.GETFIELD))
+-    private int setTimeUntilRegen(LivingEntity instance, Operation<Integer> original) {
+-        if (CarpetOrgAdditionSettings.DISABLE_DAMAGE_IMMUNITY.value()) {
+-            return 0;
+-        }
+-        return original.call(instance);
+-    }
+-
+-    // 不死图腾无敌时间
+-    @Inject(method = "checkTotemDeathProtection", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;broadcastEntityEvent(Lnet/minecraft/world/entity/Entity;B)V"))
+-    private void setInvincibleTime(DamageSource killingDamage, CallbackInfoReturnable<Boolean> cir) {
+-        if (CarpetOrgAdditionSettings.TOTEM_OF_UNDYING_INVINCIBLE_TIME.value()) {
+-            this.self.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 40, 4));
+-        }
+-    }
+-
+-    // 增强不死图腾
+-    @Definition(id = "itemStack", local = @Local(type = ItemStack.class, ordinal = 0))
+-    @Expression("itemStack != null")
+-    @ModifyExpressionValue(method = "checkTotemDeathProtection", at = @At("MIXINEXTRAS:EXPRESSION"))
+-    private boolean tryUseTotem(boolean original, @Local(name = "protectionItem") LocalRef<ItemStack> stackRef, @Local(name = "protection") LocalRef<DeathProtection> componentRef) {
+-        boolean success = this.canTriggerTotemOfUndying(original, stackRef, componentRef);
+-        if (success && this.useTotemOfUndying.isBound()) {
+-            this.useTotemOfUndying.get().setTrue();
+-        }
+-        return success;
+-    }
+ 
+-    @Unique
+-    private boolean canTriggerTotemOfUndying(boolean original, LocalRef<ItemStack> stackRef, LocalRef<DeathProtection> componentRef) {
+-        if (original) {
+-            return true;
+-        }
+-        if (CarpetOrgAdditionSettings.BETTER_TOTEM_OF_UNDYING.value() == BetterTotemOfUndying.VANILLA) {
+-            return false;
++    // Paper decides whether to consume a totem after EntityResurrectEvent. Never reserve one by splitting before the event.
++    @org.spongepowered.asm.mixin.injection.ModifyArg(method = "checkTotemDeathProtection",
++            at = @At(value = "INVOKE", target = "Lorg/bukkit/event/entity/EntityResurrectEvent;setCancelled(Z)V"))
++    private boolean org$offerTotem(boolean cancelled, @Local(name = "protectionItem") LocalRef<ItemStack> protectionItem,
++                                   @Local(name = "protection") LocalRef<DeathProtection> protection,
++                                   @com.llamalad7.mixinextras.sugar.Share("orgCandidate") LocalRef<ItemStack> candidate) {
++        if (!cancelled || !((Object) this instanceof Player player)
++                || CarpetOrgAdditionSettings.BETTER_TOTEM_OF_UNDYING.value() == BetterTotemOfUndying.VANILLA) return cancelled;
++        for (ItemStack stack : player.getInventory().getNonEquipmentItems()) {
++            if (!stack.isEmpty() && InventoryUtils.isTotemItem(stack)) {
++                candidate.set(stack);
++                protectionItem.set(stack.copyWithCount(1));
++                protection.set(stack.get(DataComponents.DEATH_PROTECTION));
++                return false;
++            }
+         }
+-        if (this.self instanceof Player player) {
+-            ItemStack itemStack = pickTotem(player);
+-            if (itemStack.isEmpty()) {
++        if (CarpetOrgAdditionSettings.BETTER_TOTEM_OF_UNDYING.value() == BetterTotemOfUndying.INVENTORY_WITH_SHULKER_BOX) {
++            for (ItemStack box : player.getInventory().getNonEquipmentItems()) {
++                if (!InventoryUtils.isOperableShulkerBox(box)) continue;
++                ItemStack preview = InventoryUtils.takeItemFromShulkerBox(box.copy(), InventoryUtils::isTotemItem, 1);
++                if (preview.isEmpty()) continue;
++                candidate.set(box);
++                protectionItem.set(preview);
++                protection.set(preview.get(DataComponents.DEATH_PROTECTION));
+                 return false;
+             }
+-            stackRef.set(itemStack);
+-            componentRef.set(itemStack.get(DataComponents.DEATH_PROTECTION));
+-            return true;
+         }
+-        return false;
++        return true;
+     }
+ 
+-    @Unique
+-    @NonNull
+-    // 从物品栏获取不死图腾
+-    private static ItemStack pickTotem(Player player) {
+-        NonNullList<ItemStack> mainInventory = player.getInventory().getNonEquipmentItems();
+-        // 无论规则值是true还是shulker_box，都需要从物品栏获取物品
+-        for (ItemStack itemStack : mainInventory) {
+-            if (itemStack.isEmpty()) {
+-                continue;
+-            }
+-            if (InventoryUtils.isTotemItem(itemStack)) {
+-                return itemStack.split(1);
+-            }
+-        }
+-        // 如果这里规则值为true，或者说规则值不是shulker_box，那就没有必要继续向下执行
+-        if (CarpetOrgAdditionSettings.BETTER_TOTEM_OF_UNDYING.value() == BetterTotemOfUndying.INVENTORY) {
+-            return ItemStack.EMPTY;
+-        }
+-        ArrayList<ItemStack> list = new ArrayList<>(mainInventory.size());
+-        for (ItemStack shulker : mainInventory) {
+-            if (shulker.isEmpty()) {
+-                continue;
++    @ModifyExpressionValue(method = "checkTotemDeathProtection",
++            at = @At(value = "INVOKE", target = "Lorg/bukkit/event/entity/EntityResurrectEvent;isCancelled()Z"))
++    private boolean org$consumeTotem(boolean cancelled, @Local(name = "itemStack") LocalRef<ItemStack> held,
++                                     @Local(name = "protectionItem") ItemStack preview,
++                                     @com.llamalad7.mixinextras.sugar.Share("orgCandidate") LocalRef<ItemStack> candidate) {
++        if (cancelled) return true;
++        ItemStack source = candidate.get();
++        if (source != null) {
++            Player player = (Player) (Object) this;
++            if (source.isEmpty() || player.getInventory().getNonEquipmentItems().stream().noneMatch(stack -> stack == source)) return true;
++            if (InventoryUtils.isOperableShulkerBox(source)) {
++                ItemStack current = InventoryUtils.takeItemFromShulkerBox(source.copy(), InventoryUtils::isTotemItem, 1);
++                if (!ItemStack.isSameItemSameComponents(current, preview)) return true;
++                InventoryUtils.takeItemFromShulkerBox(source, InventoryUtils::isTotemItem, 1);
++                held.set(ItemStack.EMPTY);
++            } else {
++                if (!ItemStack.isSameItemSameComponents(source, preview)) return true;
++                held.set(source);
+             }
+-            if (InventoryUtils.isOperableShulkerBox(shulker)) {
+-                // 从潜影盒中拿取不死图腾
+-                ItemStack itemStack = InventoryUtils.takeItemFromShulkerBox(shulker, InventoryUtils::isTotemItem, 1);
+-                // 潜影盒中可能没有不死图腾
+-                if (itemStack.isEmpty()) {
+-                    continue;
+-                }
+-                return itemStack.split(1);
+-            } else if (InventoryUtils.isShulkerBoxItem(shulker)) {
+-                list.add(shulker);
+-            }
+-        }
+-        // 从堆叠的非空潜影盒中获取不死图腾
+-        for (ItemStack shulker : list) {
+-            ItemStack itemStack = InventoryUtils.tryTakeItemFromStackedNonEmptyShulkerBox(player, shulker, InventoryUtils::isTotemItem);
+-            if (itemStack.isEmpty()) {
+-                continue;
+-            }
+-            return itemStack;
+         }
+-        return ItemStack.EMPTY;
+-    }
+-
+-    @Unique
+-    @SuppressWarnings("UnusedReturnValue")
+-    protected Map<EquipmentSlot, ItemStack> applyToolEffects() {
+-        return this.collectEquipmentChanges(this.lastEquipmentItems);
++        if (this.useTotemOfUndying.isBound()) this.useTotemOfUndying.get().setTrue();
++        return false;
+     }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/rule/openplayerinventory/PlayerMixin.java b/src/main/java/boat/carpetorgaddition/mixin/rule/openplayerinventory/PlayerMixin.java
+index 02c8c77ce019e8613de40eb57ee67a0c15929d81..69b2f3c6b2699c344a9197f2229d64567d2bc964 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/rule/openplayerinventory/PlayerMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/rule/openplayerinventory/PlayerMixin.java
+@@ -3,6 +3,11 @@ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+ import boat.carpetorgaddition.CarpetOrgAdditionSettings;
++import boat.carpetorgaddition.rule.value.OpenPlayerInventory;
++import boat.carpetorgaddition.rule.value.QuickSettingFakePlayerCraft;
++import boat.carpetorgaddition.wheel.common.CommonCommands;
++import boat.carpetorgaddition.util.CommandUtils;
++import net.minecraft.world.item.Items;
+ import boat.carpetorgaddition.util.PlayerUtils;
+ import boat.carpetorgaddition.wheel.inventory.PlayerInventoryAccessor;
+ import boat.carpetorgaddition.wheel.inventory.PlayerInventoryType;
+@@ -25,36 +30,31 @@ public class PlayerMixin {
+     @Unique
+     private final Player self = (Player) (Object) this;
+ 
+-    @Inject(method = "interactOn", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/player/Player;getItemInHand(Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/item/ItemStack;"), cancellable = true)
++    @Inject(method = "interactOn", at = @At("HEAD"), cancellable = true)
+     private void openPlayerInventory(Entity entity, InteractionHand hand, Vec3 location, CallbackInfoReturnable<InteractionResult> cir) {
+-        if (entity instanceof Player interviewee) {
+-            PlayerInventoryType type = this.self.isShiftKeyDown() ? PlayerInventoryType.ENDER_CHEST : PlayerInventoryType.INVENTORY;
+-            switch (CarpetOrgAdditionSettings.OPEN_PLAYER_INVENTORY.value()) {
+-                case FALSE -> {
+-                }
+-                case FAKE_PLAYER -> {
+-                    if (interviewee instanceof EntityPlayerMPFake fakePlayer) {
+-                        PlayerInventoryAccessor accessor = new PlayerInventoryAccessor(fakePlayer, (ServerPlayer) this.self);
+-                        PlayerUtils.openScreenHandler(
+-                                this.self,
+-                                (containerId, inventory, serverPlayer) -> accessor.createMenu(containerId, inventory, serverPlayer, type),
+-                                accessor.getDisplayName()
+-                        );
+-                        cir.setReturnValue(InteractionResult.SUCCESS);
+-                    }
+-                }
+-                case ANY_PLAYER -> {
+-                    if (interviewee instanceof ServerPlayer player) {
+-                        PlayerInventoryAccessor accessor = new PlayerInventoryAccessor(player, (ServerPlayer) this.self);
+-                        PlayerUtils.openScreenHandler(
+-                                this.self,
+-                                (containerId, inventory, serverPlayer) -> accessor.createMenu(containerId, inventory, serverPlayer, type),
+-                                accessor.getDisplayName()
+-                        );
+-                        cir.setReturnValue(InteractionResult.SUCCESS);
+-                    }
+-                }
++        if (!(this.self instanceof ServerPlayer viewer) || viewer.isSpectator() || !(entity instanceof ServerPlayer target)
++                || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(target) || target.isRemoved()) return;
++
++        var craft = CarpetOrgAdditionSettings.QUICK_SETTING_FAKE_PLAYER_CRAFT.value();
++        if (target instanceof EntityPlayerMPFake bot && craft != QuickSettingFakePlayerCraft.FALSE
++                && (craft != QuickSettingFakePlayerCraft.SNEAKING || viewer.isShiftKeyDown())
++                && CarpetOrgAdditionSettings.COMMAND_PLAYER_ACTION.value().hasPermission(viewer)) {
++            var stack = viewer.getItemInHand(hand);
++            if (stack.is(Items.CRAFTING_TABLE) || stack.is(Items.STONECUTTER)) {
++                CommandUtils.execute(viewer, stack.is(Items.CRAFTING_TABLE)
++                        ? CommonCommands.openPlayerCraftGui(bot) : CommonCommands.openPlayerStonecuttingGui(bot));
++                cir.setReturnValue(InteractionResult.SUCCESS);
++                return;
+             }
+         }
++
++        var access = CarpetOrgAdditionSettings.OPEN_PLAYER_INVENTORY.value();
++        if (access == OpenPlayerInventory.FALSE || (access == OpenPlayerInventory.FAKE_PLAYER && !(target instanceof EntityPlayerMPFake))) return;
++        PlayerInventoryType type = viewer.isShiftKeyDown() ? PlayerInventoryType.ENDER_CHEST : PlayerInventoryType.INVENTORY;
++        PlayerInventoryAccessor accessor = new PlayerInventoryAccessor(target, viewer);
++        PlayerUtils.openScreenHandler(viewer,
++                (containerId, inventory, player) -> accessor.createMenu(containerId, inventory, player, type),
++                accessor.getDisplayName());
++        cir.setReturnValue(InteractionResult.SUCCESS);
+     }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/util/PlayerListMixin.java b/src/main/java/boat/carpetorgaddition/mixin/util/PlayerListMixin.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..11b6e90506fda423ee7f5e22e9cd0fc166ab3cb3
+--- /dev/null
++++ b/src/main/java/boat/carpetorgaddition/mixin/util/PlayerListMixin.java
+@@ -0,0 +1,21 @@
++package boat.carpetorgaddition.mixin.util;
++import fun.bm.morninggloryclip.annotation.ExtendModule;
++
++import boat.carpetorgaddition.wheel.mixin.PeriodicTaskManagerInterface;
++import net.minecraft.server.MinecraftServer;
++import net.minecraft.server.players.PlayerList;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
++
++@ExtendModule(module = "carpet", part = "org")
++@Mixin(PlayerList.class)
++public class PlayerListMixin {
++    // Folia calls PlayerList.tick once per global tick. Only dispatch work here.
++    @Inject(method = "tick", at = @At("HEAD"))
++    private void org$dispatch(CallbackInfo ci) {
++        var coordinator = ((PeriodicTaskManagerInterface) MinecraftServer.getServer()).carpet_Org_Addition$getServerComponentCoordinator();
++        if (coordinator != null) coordinator.getServerTaskManager().dispatchLocations();
++    }
++}
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/util/ServerPlayerEntityMixin.java b/src/main/java/boat/carpetorgaddition/mixin/util/ServerPlayerEntityMixin.java
+index 04b5f8751baa4ea52b9c565662215c4ce4366889..3147b484b614c7bf0f41454dfc4287f222fdaa10 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/util/ServerPlayerEntityMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/util/ServerPlayerEntityMixin.java
+@@ -2,34 +2,16 @@ package boat.carpetorgaddition.mixin.util;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+-import boat.carpetorgaddition.network.s2c.BackgroundSpriteSyncS2CPacket;
+-import boat.carpetorgaddition.network.s2c.OldPlayerInventoryScreenSyncS2CPacket;
+-import boat.carpetorgaddition.network.s2c.UnavailableSlotSyncS2CPacket;
+-import boat.carpetorgaddition.network.s2c.WithButtonScreenSyncS2CPacket;
+ import boat.carpetorgaddition.periodic.PlayerComponentCoordinator;
+-import boat.carpetorgaddition.util.PlayerUtils;
+ import boat.carpetorgaddition.wheel.mixin.PeriodicTaskManagerInterface;
+-import boat.carpetorgaddition.wheel.screen.AbstractPlayerInventoryScreenHandler;
+-import boat.carpetorgaddition.wheel.screen.BackgroundSpriteAccessor;
+-import boat.carpetorgaddition.wheel.screen.UnavailableSlotRange;
+-import boat.carpetorgaddition.wheel.screen.WithButtonPlayerInventoryScreenHandler;
+-import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+-import com.llamalad7.mixinextras.sugar.Local;
+ import net.minecraft.server.level.ServerPlayer;
+-import net.minecraft.world.MenuProvider;
+-import net.minecraft.world.inventory.AbstractContainerMenu;
+-import net.minecraft.world.level.GameType;
+-import net.minecraft.world.level.storage.ValueInput;
+ import org.jspecify.annotations.Nullable;
+ import org.spongepowered.asm.mixin.Mixin;
+ import org.spongepowered.asm.mixin.Unique;
+ import org.spongepowered.asm.mixin.injection.At;
+ import org.spongepowered.asm.mixin.injection.Inject;
+ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+ 
+-import java.util.OptionalInt;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(value = ServerPlayer.class, priority = 1001)
+@@ -50,7 +32,7 @@ public class ServerPlayerEntityMixin implements PeriodicTaskManagerInterface {
+         this.coordinator = coordinator;
+     }
+ 
+-    @Inject(method = "tick", at = @At("HEAD"))
++    @Inject(method = "doTick", at = @At("HEAD"))
+     private void tick(CallbackInfo ci) {
+         if (this.coordinator != null) {
+             this.coordinator.tick();
+@@ -59,34 +41,9 @@ public class ServerPlayerEntityMixin implements PeriodicTaskManagerInterface {
+ 
+     @Inject(method = "restoreFrom", at = @At("HEAD"))
+     private void copyFrom(ServerPlayer oldPlayer, boolean restoreAll, CallbackInfo ci) {
+-        if (this.coordinator != null) {
+-            this.coordinator.copyFrom(oldPlayer);
++        if (oldPlayer instanceof PeriodicTaskManagerInterface holder && holder.carpet_Org_Addition$getPlayerPeriodicTaskManager() != null) {
++            PlayerComponentCoordinator.of(this.self).copyFrom(oldPlayer);
+         }
+     }
+ 
+-    @Inject(method = "openMenu", at = @At(value = "RETURN", ordinal = 2))
+-    private void openHandledScreen(MenuProvider provider, CallbackInfoReturnable<OptionalInt> cir, @Local(name = "menu") AbstractContainerMenu menu) {
+-        // 同步不可用槽位
+-        if (menu instanceof UnavailableSlotRange unavailable) {
+-            PlayerUtils.sendNetworkPacket(this.self, new UnavailableSlotSyncS2CPacket(menu.containerId, unavailable.from(), unavailable.to()));
+-        } else if (menu instanceof WithButtonPlayerInventoryScreenHandler) {
+-            PlayerUtils.sendNetworkPacket(this.self, new WithButtonScreenSyncS2CPacket(menu.containerId));
+-        }
+-        // 同步槽位背景纹理
+-        if (menu instanceof BackgroundSpriteAccessor background) {
+-            background.getBackgroundSprite().forEach((index, identifier) ->
+-                    PlayerUtils.sendNetworkPacket(this.self, new BackgroundSpriteSyncS2CPacket(menu.containerId, index, identifier)));
+-        }
+-        if (menu instanceof AbstractPlayerInventoryScreenHandler<?>) {
+-            PlayerUtils.sendNetworkPacket(this.self, new OldPlayerInventoryScreenSyncS2CPacket(menu.containerId));
+-        }
+-    }
+-
+-    @WrapOperation(method = "readAdditionalSaveData", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerPlayer;readPlayerMode(Lnet/minecraft/world/level/storage/ValueInput;Ljava/lang/String;)Lnet/minecraft/world/level/GameType;", ordinal = 0))
+-    private GameType setNbtGameMode(ValueInput playerInput, String modeTag, Operation<GameType> original) {
+-        GameType result = original.call(playerInput, modeTag);
+-        PlayerComponentCoordinator coordinator = PlayerComponentCoordinator.of(this.self);
+-        coordinator.setNbtGameMode(result);
+-        return result;
+-    }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/mixin/util/carpet/EntityPlayerMPFakeMixin.java b/src/main/java/boat/carpetorgaddition/mixin/util/carpet/EntityPlayerMPFakeMixin.java
+index 1022e8caac40a39b02fa1ff833390e5916bbada9..8754bbd2278e06410bb1ea23120a98ccbf9bc92e 100644
+--- a/src/main/java/boat/carpetorgaddition/mixin/util/carpet/EntityPlayerMPFakeMixin.java
++++ b/src/main/java/boat/carpetorgaddition/mixin/util/carpet/EntityPlayerMPFakeMixin.java
+@@ -2,162 +2,25 @@ package boat.carpetorgaddition.mixin.util.carpet;
+ import fun.bm.morninggloryclip.annotation.ExtendModule;
+ 
+ 
+-import boat.carpetorgaddition.CarpetOrgAddition;
+-import boat.carpetorgaddition.periodic.FakePlayerComponentCoordinator;
+-import boat.carpetorgaddition.periodic.fakeplayer.action.FakePlayerActionManager;
+-import boat.carpetorgaddition.util.ServerUtils;
+-import boat.carpetorgaddition.wheel.FakePlayerSpawner;
+ import boat.carpetorgaddition.wheel.mixin.FakePlayerGameExitMarker;
+ import carpet.patches.EntityPlayerMPFake;
+-import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+-import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+-import com.llamalad7.mixinextras.sugar.Local;
+-import com.mojang.authlib.GameProfile;
+-import net.minecraft.network.Connection;
+-import net.minecraft.network.chat.Component;
+-import net.minecraft.resources.ResourceKey;
+-import net.minecraft.server.MinecraftServer;
+-import net.minecraft.server.TickTask;
+-import net.minecraft.server.level.ServerLevel;
+-import net.minecraft.server.level.ServerPlayer;
+-import net.minecraft.server.network.CommonListenerCookie;
+-import net.minecraft.server.players.PlayerList;
+-import net.minecraft.world.entity.Relative;
+-import net.minecraft.world.level.GameType;
+-import net.minecraft.world.level.Level;
+-import net.minecraft.world.phys.Vec3;
+ import org.spongepowered.asm.mixin.Mixin;
+ import org.spongepowered.asm.mixin.Unique;
+-import org.spongepowered.asm.mixin.injection.At;
+-import org.spongepowered.asm.mixin.injection.Inject;
+-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+ 
+-import java.util.Optional;
+-import java.util.Set;
+-import java.util.concurrent.CompletableFuture;
+-import java.util.concurrent.Executor;
+-import java.util.function.BiConsumer;
+-import java.util.function.Consumer;
+ 
+ @ExtendModule(module = "carpet", part = "org")
+ @Mixin(value = EntityPlayerMPFake.class)
+ public class EntityPlayerMPFakeMixin implements FakePlayerGameExitMarker {
+     @Unique
+-    private final EntityPlayerMPFake self = (EntityPlayerMPFake) (Object) this;
+-    @Unique
+-    private boolean mark = false;
+-
+-    @WrapOperation(method = "createFake", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;whenCompleteAsync(Ljava/util/function/BiConsumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
+-    private static <T> CompletableFuture<T> whenCompleteAsync(CompletableFuture<Optional<GameProfile>> instance, BiConsumer<? super T, ? super Throwable> action, Executor executor, Operation<CompletableFuture<T>> original) {
+-        if (FakePlayerSpawner.CALLBACK.isBound()) {
+-            Consumer<EntityPlayerMPFake> callback = FakePlayerSpawner.CALLBACK.get();
+-            BiConsumer<? super T, Throwable> biConsumer = (value, throwable) -> ScopedValue
+-                    .where(FakePlayerSpawner.CALLBACK, callback)
+-                    .run(() -> action.accept(value, throwable));
+-            return original.call(instance, biConsumer, executor);
+-        } else {
+-            return original.call(instance, action, executor);
+-        }
+-    }
+-
+-    @WrapOperation(method = "createFake", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;whenCompleteAsync(Ljava/util/function/BiConsumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
+-    private static <T> CompletableFuture<T> fakePlayerLoginMessage(CompletableFuture<T> instance, BiConsumer<? super T, ? super Throwable> action, Executor executor, Operation<CompletableFuture<T>> original) {
+-        boolean hiddenMessage = FakePlayerSpawner.SILENCE.orElse(false);
+-        BiConsumer<? super T, ? super Throwable> consumer = (value, throwable) ->
+-                ScopedValue.where(FakePlayerSpawner.SILENCE, hiddenMessage)
+-                        .run(() -> action.accept(value, throwable));
+-        return original.call(instance, consumer, executor);
+-    }
+-
+-    @Inject(method = "lambda$createFake$0", at = @At(value = "INVOKE", target = "Lcarpet/patches/EntityPlayerMPFake;getAbilities()Lnet/minecraft/world/entity/player/Abilities;"))
+-    private static void spawn(CallbackInfo ci, @Local(name = "instance") EntityPlayerMPFake instance) {
+-        if (FakePlayerSpawner.CALLBACK.isBound()) {
+-            FakePlayerSpawner.CALLBACK.get().accept(instance);
+-        }
+-    }
+-
+-    @WrapOperation(method = "lambda$createFake$0", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/players/PlayerList;placeNewPlayer(Lnet/minecraft/network/Connection;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/server/network/CommonListenerCookie;)V"))
+-    private static void onPlayerConnect(PlayerList instance, Connection connection, ServerPlayer player, CommonListenerCookie cookie, Operation<Void> original) {
+-        try {
+-            original.call(instance, connection, player, cookie);
+-        } catch (NullPointerException e) {
+-            if (FakePlayerSpawner.SILENCE.orElse(false)) {
+-                // 玩家在服务器关闭后登录游戏可能导致服务器崩溃（一般发生在服务器关闭时，有玩家的周期性上下线未停止）
+-                CarpetOrgAddition.LOGGER.warn("Fake player attempts to join game after server shutdown", e);
+-            } else {
+-                throw e;
+-            }
+-        }
+-    }
+-
+-    @WrapOperation(method = "createFake", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;whenCompleteAsync(Ljava/util/function/BiConsumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
+-    private static <T> CompletableFuture<T> originalPositionSpawn(CompletableFuture<T> instance, BiConsumer<? super T, ? super Throwable> action, Executor executor, Operation<CompletableFuture<T>> original) {
+-        Boolean originalPosition = FakePlayerSpawner.ORIGINAL_POSITION.orElse(false);
+-        BiConsumer<? super T, ? super Throwable> consumer = (value, throwable) ->
+-                ScopedValue.where(FakePlayerSpawner.ORIGINAL_POSITION, originalPosition)
+-                        .run(() -> action.accept(value, throwable));
+-        return original.call(instance, consumer, executor);
+-    }
+-
+-    @WrapOperation(method = "lambda$createFake$0", at = @At(value = "INVOKE", target = "Lcarpet/patches/EntityPlayerMPFake;teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FFZ)Z"))
+-    private static boolean originalPositionSpawn(EntityPlayerMPFake instance, ServerLevel serverWorld, double x, double y, double z, Set<Relative> set, float yaw, float pitch, boolean b, Operation<Boolean> original) {
+-        if (FakePlayerSpawner.ORIGINAL_POSITION.orElse(false)) {
+-            return false;
+-        }
+-        return original.call(instance, serverWorld, x, y, z, set, yaw, pitch, b);
+-    }
+-
+-    @WrapOperation(method = "lambda$createFake$1", at = @At(value = "INVOKE", target = "Lcarpet/patches/EntityPlayerMPFake;snapTo(DDDFF)V"))
+-    private static void originalPositionSpawn(EntityPlayerMPFake instance, double x, double y, double z, float yaw, float pitch, Operation<Void> original) {
+-        if (FakePlayerSpawner.ORIGINAL_POSITION.orElse(false)) {
+-            return;
+-        }
+-        original.call(instance, x, y, z, yaw, pitch);
+-    }
+-
+-    @WrapOperation(method = "kill(Lnet/minecraft/network/chat/Component;)V", at = @At(value = "NEW", target = "(ILjava/lang/Runnable;)Lnet/minecraft/server/TickTask;"))
+-    private TickTask kill(int tick, Runnable runnable, Operation<TickTask> original) {
+-        boolean silence = FakePlayerSpawner.SILENCE.orElse(false);
+-        return original.call(tick, (Runnable) () -> ScopedValue.where(FakePlayerSpawner.SILENCE, silence).run(runnable));
+-    }
+-
+-    @WrapWithCondition(method = "lambda$createFake$0", at = @At(value = "INVOKE", target = "Lcarpet/patches/EntityPlayerMPFake;stopRiding()V"))
+-    private static boolean stopRiding(EntityPlayerMPFake instance) {
+-        return !FakePlayerSpawner.ORIGINAL_POSITION.orElse(false);
+-    }
+-
+-    @Inject(method = "kill(Lnet/minecraft/network/chat/Component;)V", at = @At("HEAD"))
+-    private void kill(Component reason, CallbackInfo ci) {
+-        FakePlayerComponentCoordinator coordinator = FakePlayerComponentCoordinator.of(this.self);
+-        FakePlayerActionManager actionManager = coordinator.getFakePlayerActionManager();
+-        actionManager.getAction().onFakePlayerLogout(this.self);
+-        actionManager.stop();
+-    }
+-
+-    @WrapOperation(method = "createFake", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;whenCompleteAsync(Ljava/util/function/BiConsumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
+-    private static <T> CompletableFuture<T> deduplicate(CompletableFuture<T> instance, BiConsumer<? super T, ? super Throwable> action, Executor executor, Operation<CompletableFuture<T>> original) {
+-        boolean deduplicate = FakePlayerSpawner.DEDUPLICATE.orElse(false);
+-        BiConsumer<? super T, Throwable> biConsumer = (value, throwable) -> ScopedValue
+-                .where(FakePlayerSpawner.DEDUPLICATE, deduplicate)
+-                .run(() -> action.accept(value, throwable));
+-        return original.call(instance, biConsumer, executor);
+-    }
+-
+-    @Inject(method = "lambda$createFake$0", at = @At("HEAD"), cancellable = true)
+-    private static void deduplicate(String name, GameProfile gameprofile, MinecraftServer server, ServerLevel worldIn, Vec3 pos, double yaw, double pitch, GameType gamemode, ResourceKey<Level> dimensionId, boolean flying, GameProfile p, Throwable t, CallbackInfo ci) {
+-        if (FakePlayerSpawner.DEDUPLICATE.orElse(false) && ServerUtils.getPlayer(server, name).isPresent()) {
+-            ci.cancel();
+-        }
+-    }
++    private boolean exiting;
+ 
+     @Override
+     public void carpet_Org_Addition$markExitingTheGame() {
+-        this.mark = true;
++        this.exiting = true;
+     }
+ 
+     @Override
+     public boolean carpet_Org_Addition$isExitingTheGame() {
+-        return this.mark;
++        return this.exiting;
+     }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java b/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java
+index e8b26cd414ecf67c4c0bdb6df4e2910c276499fc..a5be62d8981dd702fd9d889989bcfa592afa9859 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/ServerComponentCoordinator.java
+@@ -17,7 +17,6 @@ import boat.carpetorgaddition.wheel.page.PageManager;
+ import io.papermc.paper.threadedregions.RegionShutdownThread;
+ import io.papermc.paper.threadedregions.RegionizedServer;
+ import net.minecraft.server.MinecraftServer;
+-import net.minecraft.server.ServerTickRateManager;
+ import org.jspecify.annotations.NullMarked;
+ 
+ @NullMarked
+@@ -31,7 +30,7 @@ public class ServerComponentCoordinator {
+     /**
+      * 服务器任务管理器
+      */
+-    private final ServerTaskManager serverTaskManager = new ServerTaskManager();
++    private final ServerTaskManager serverTaskManager = new ServerTaskManager(true);
+     /**
+      * 翻页管理器
+      */
+@@ -84,8 +83,6 @@ public class ServerComponentCoordinator {
+ 
+     public void tick() {
+         this.parcelManager.tick();
+-        ServerTickRateManager tickManager = this.server.tickRateManager();
+-        this.serverTaskManager.tick(tickManager);
+         this.pageManager.tick();
+     }
+ 
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/navigator/EntityNavigator.java b/src/main/java/boat/carpetorgaddition/periodic/navigator/EntityNavigator.java
+index ec89282281c917797d393f9afffc6fdc613ad806..055e4e194b89010790e867aeabd086bd8703d05a 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/navigator/EntityNavigator.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/navigator/EntityNavigator.java
+@@ -95,6 +95,7 @@ public class EntityNavigator extends Navigator {
+      */
+     @Override
+     protected boolean isArrive() {
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.entity)) return true;
+         if (this.isContinue) {
+             return false;
+         }
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/parcel/Parcel.java b/src/main/java/boat/carpetorgaddition/periodic/parcel/Parcel.java
+index 584302234ad5ea4d6cc949e77d603711f271d264..b03eff8064b2af308ef292142b172c990108c7c0 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/parcel/Parcel.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/parcel/Parcel.java
+@@ -166,9 +166,11 @@ public class Parcel implements Comparable<Parcel> {
+     /**
+      * 接收快递
+      */
+-    public void collect() throws IOException {
++    public synchronized void collect() throws IOException {
++        if (this.isComplete()) return;
+         PlayerList playerManager = this.server.getPlayerList();
+         ServerPlayer player = playerManager.getPlayerByName(this.recipient);
++        if (player != null && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(player)) return;
+         if (player == null) {
+             CarpetOrgAddition.LOGGER.warn("The player who received the package does not exist");
+             return;
+@@ -220,9 +222,11 @@ public class Parcel implements Comparable<Parcel> {
+     /**
+      * 撤回快递
+      */
+-    public void recall() throws IOException {
++    public synchronized void recall() throws IOException {
++        if (this.isComplete()) return;
+         PlayerList playerManager = this.server.getPlayerList();
+         ServerPlayer player = playerManager.getPlayerByName(this.sender);
++        if (player != null && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(player)) return;
+         if (player == null) {
+             CarpetOrgAddition.LOGGER.error("The player who recall the package does not exist");
+             return;
+@@ -262,7 +266,8 @@ public class Parcel implements Comparable<Parcel> {
+     /**
+      * 拦截快递
+      */
+-    public void intercept(ServerPlayer operator) throws IOException {
++    public synchronized void intercept(ServerPlayer operator) throws IOException {
++        if (this.isComplete()) return;
+         int count = this.getCount();
+         Component name = this.getDisplayName();
+         LocalizationKey key = MailCommand.INTERCEPT;
+@@ -395,7 +400,7 @@ public class Parcel implements Comparable<Parcel> {
+     /**
+      * 完成寄件
+      */
+-    public boolean isComplete() {
++    public synchronized boolean isComplete() {
+         return this.parcels.isEmpty();
+     }
+ 
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/parcel/ParcelManager.java b/src/main/java/boat/carpetorgaddition/periodic/parcel/ParcelManager.java
+index 19d80f18a7625331fb3703804e6df12fd4664f1c..5643083772097676338a777203aa78b7f86a6eca 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/parcel/ParcelManager.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/parcel/ParcelManager.java
+@@ -33,7 +33,8 @@ import java.util.stream.Stream;
+  */
+ @ExtendModule(module = "carpet", part = "org")
+ public class ParcelManager {
+-    private final TreeSet<Parcel> parcels = new TreeSet<>();
++    private final java.util.NavigableSet<Parcel> parcels = new java.util.concurrent.ConcurrentSkipListSet<>();
++    private int nextId;
+     private final WorldFormat worldFormat;
+     private final MinecraftServer server;
+ 
+@@ -122,15 +123,17 @@ public class ParcelManager {
+             CarpetOrgAddition.LOGGER.warn("Attempted to send an empty item, ignored");
+             return;
+         }
+-        this.parcels.add(parcel);
+-        parcel.send();
+-        parcel.checkRecipientPermission();
+-        // 将快递信息写入本地文件
+-        parcel.save();
++        // Prevent collection on another region from racing the first save.
++        synchronized (parcel) {
++            this.parcels.add(parcel);
++            parcel.send();
++            parcel.checkRecipientPermission();
++            parcel.save();
++        }
+     }
+ 
+     public Stream<Parcel> stream() {
+-        return this.parcels.stream();
++        return this.parcels.stream().filter(parcel -> !parcel.isComplete());
+     }
+ 
+     /**
+@@ -164,7 +167,7 @@ public class ParcelManager {
+             } else if (currentId > id) {
+                 right = mid - 1;
+             } else {
+-                return Optional.of(list.get(mid));
++                return list.get(mid).isComplete() ? Optional.empty() : Optional.of(list.get(mid));
+             }
+         }
+         return Optional.empty();
+@@ -173,24 +176,10 @@ public class ParcelManager {
+     /**
+      * 生成快递单号
+      */
+-    public int generateNumber() {
+-        // 没有快递发出，快递单号为1
+-        if (this.parcels.isEmpty()) {
+-            return 1;
+-        }
+-        // 集合最后一个元素id等于集合长度，说明前面的单号都是连续的，新单号为集合长度+1
+-        if (this.parcels.last().getId() == this.parcels.size()) {
+-            return this.parcels.size() + 1;
+-        }
+-        // 遍历集合找到空缺的单号
+-        int number = 0;
+-        for (Parcel parcel : this.parcels) {
+-            number++;
+-            if (number == parcel.getId()) {
+-                continue;
+-            }
+-            return number;
+-        }
+-        throw new IllegalStateException();
++    public synchronized int generateNumber() {
++        this.tick();
++        if (!this.parcels.isEmpty()) this.nextId = Math.max(this.nextId, this.parcels.last().getId());
++        this.nextId = Math.incrementExact(this.nextId);
++        return this.nextId;
+     }
+ }
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/task/ServerTaskManager.java b/src/main/java/boat/carpetorgaddition/periodic/task/ServerTaskManager.java
+index 3e1514b7ef42e2ba51c720f205f3e1a18fa58321..4489c5ab6af95f20a9dffb226cb55b45ab9a6f1a 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/task/ServerTaskManager.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/task/ServerTaskManager.java
+@@ -21,7 +21,14 @@ import java.util.stream.Stream;
+ public class ServerTaskManager {
+     private final Map<Object, ServerTask> tasks = new ConcurrentHashMap<>();
+ 
++    private final boolean regionScheduled;
++
+     public ServerTaskManager() {
++        this(false);
++    }
++
++    public ServerTaskManager(boolean regionScheduled) {
++        this.regionScheduled = regionScheduled;
+     }
+ 
+     /**
+@@ -31,27 +38,23 @@ public class ServerTaskManager {
+      */
+     public void addTask(ServerTask task) throws CommandSyntaxException {
+         Object identityKey = task.getIdentityKey();
+-        if (this.tasks.containsKey(identityKey)) {
++        if (this.tasks.putIfAbsent(identityKey, task) != null) {
+             createWaitLastException();
+         }
+-        this.tasks.put(identityKey, task);
+-        task.setStartTime();
+-        task.onStarted();
++        this.startOwned(identityKey, task);
+     }
+ 
+     public void addTask(ServerTask task, ServerPlayer player) throws CommandSyntaxException {
+         Object identityKey = task.getIdentityKey();
+-        if (this.tasks.containsKey(identityKey)) {
+-            ServerTask another = this.tasks.get(identityKey);
++        ServerTask another = this.tasks.putIfAbsent(identityKey, task);
++        if (another != null) {
+             if (Objects.equals(another.getSource().getPlayer(), player)) {
+                 createWaitLastException();
+             } else {
+                 throw CommandUtils.createException(LocalizationKeys.Operation.WAIT_PLAYER.translate(another.getSource().getDisplayName()));
+             }
+         }
+-        this.tasks.put(identityKey, task);
+-        task.setStartTime();
+-        task.onStarted();
++        this.startOwned(identityKey, task);
+     }
+ 
+     private static void createWaitLastException() throws CommandSyntaxException {
+@@ -72,6 +75,65 @@ public class ServerTaskManager {
+         });
+     }
+ 
++    private final java.util.Queue<Runnable> locationTasks = new java.util.concurrent.ConcurrentLinkedQueue<>();
++
++    // Called from the global tick only to dispatch pending region callbacks.
++    public void dispatchLocations() {
++        for (int pending = this.locationTasks.size(); pending > 0; --pending) {
++            Runnable dispatch = this.locationTasks.poll();
++            if (dispatch == null) break;
++            dispatch.run();
++        }
++    }
++
++    // Use the owning entity's scheduler. ORG's global task loop is not run on Folia.
++    private void startOwned(Object key, ServerTask task) {
++        try {
++            task.setStartTime();
++            task.onStarted();
++            if (this.regionScheduled) this.schedule(key, task);
++        } catch (RuntimeException failure) {
++            this.tasks.remove(key, task);
++            throw failure;
++        }
++    }
++
++    private void schedule(Object key, ServerTask task) {
++        var source = task.getSource();
++        var server = source.getServer();
++        ServerPlayer owner = source.getPlayer();
++        if (task instanceof boat.carpetorgaddition.periodic.task.schedule.DelayedLogoutTask logout) {
++            owner = logout.getFakePlayer();
++        } else if (task instanceof boat.carpetorgaddition.periodic.task.schedule.ReLoginTask login) {
++            ServerPlayer current = server.getPlayerList().getPlayer(login.getUuid());
++            if (current != null) owner = current;
++        }
++        Runnable next = () -> {
++            if (this.tasks.get(key) != task) return;
++            if (task.execute(server.tickRateManager())) {
++                if (this.tasks.remove(key, task)) task.onStopped();
++            } else {
++                this.schedule(key, task);
++            }
++        };
++        if (owner == null) {
++            var pos = net.minecraft.core.BlockPos.containing(source.getPosition());
++            this.locationTasks.add(() -> io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(
++                    source.getLevel(), pos.getX() >> 4, pos.getZ() >> 4, next));
++            return;
++        }
++        ServerPlayer scheduledOwner = owner;
++        Runnable retired = () -> {
++            if (task instanceof boat.carpetorgaddition.periodic.task.schedule.ReLoginTask login
++                    && server.getPlayerList().getPlayer(login.getUuid()) == null && source.getPlayer() != scheduledOwner) {
++                this.schedule(key, task);
++            } else {
++                this.tasks.remove(key, task);
++            }
++        };
++        if (!owner.getBukkitEntity().taskScheduler.schedule(ignored -> next.run(), ignored -> retired.run(), 1L)) retired.run();
++    }
++
+     public Stream<ServerTask> stream() {
+         return this.tasks.values().stream();
+     }
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/task/schedule/DelayedLogoutTask.java b/src/main/java/boat/carpetorgaddition/periodic/task/schedule/DelayedLogoutTask.java
+index b1ed8ca495650191f3bd71e860bdaabec67ae8fd..adc65ee236cede82d898defdd50eb6adafdbebf7 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/task/schedule/DelayedLogoutTask.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/task/schedule/DelayedLogoutTask.java
+@@ -36,7 +36,7 @@ public class DelayedLogoutTask extends PlayerScheduleTask {
+                 // 假玩家可能被真玩家顶替，或者假玩家穿过了末地返回传送门，或者假玩家退出游戏后重新上线
+                 ServerPlayer player = this.server.getPlayerList().getPlayer(this.fakePlayer.getUUID());
+                 if (player instanceof EntityPlayerMPFake) {
+-                    player.kill(player.level());
++                    player.getBukkitEntity().taskScheduler.schedule(current -> ((EntityPlayerMPFake) current).kill(((EntityPlayerMPFake) current).level()), null, 1L);
+                 }
+             } else {
+                 this.fakePlayer.kill(fakePlayer.level());
+diff --git a/src/main/java/boat/carpetorgaddition/periodic/task/schedule/ReLoginTask.java b/src/main/java/boat/carpetorgaddition/periodic/task/schedule/ReLoginTask.java
+index 115f8f85c6da05e85aa8c1b480add4c549d56896..eb0d9afa55fea38002012f71ea57be32ca9c1036 100644
+--- a/src/main/java/boat/carpetorgaddition/periodic/task/schedule/ReLoginTask.java
++++ b/src/main/java/boat/carpetorgaddition/periodic/task/schedule/ReLoginTask.java
+@@ -67,7 +67,7 @@ public class ReLoginTask extends PlayerScheduleTask {
+                 }
+             } else if (this.remainingTick <= 0) {
+                 this.remainingTick = this.interval;
+-                if (optional.get() instanceof EntityPlayerMPFake fakePlayer) {
++                if (optional.get() instanceof EntityPlayerMPFake fakePlayer && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(fakePlayer)) {
+                     // 如果假玩家坠入虚空，设置任务为停止
+                     ServerLevel world = ServerUtils.getWorld(fakePlayer);
+                     if (fakePlayer.getY() < WorldUtils.getMinArchitectureAltitude(world) - 64) {
+@@ -83,7 +83,7 @@ public class ReLoginTask extends PlayerScheduleTask {
+             Runnable function = () -> {
+                 // 如果假玩家已经下线，重新生成假玩家
+                 MessageUtils.sendErrorMessage(this.source, KEY.then("rule_not_enabled").translate());
+-                ServerUtils.schedule(this.server, this::loginPlayer);
++                if (ServerUtils.getPlayer(this.server, this.getPlayerName()).isEmpty()) ServerUtils.schedule(this.server, this::loginPlayer);
+             };
+             throw new TaskExecutionException(function);
+         }
+diff --git a/src/main/java/boat/carpetorgaddition/util/CommandUtils.java b/src/main/java/boat/carpetorgaddition/util/CommandUtils.java
+index c8438fe504a93a540ac6d1ab527d28fcaf560e86..003edb085bec9fc9db633a08e9451235abd0da33 100644
+--- a/src/main/java/boat/carpetorgaddition/util/CommandUtils.java
++++ b/src/main/java/boat/carpetorgaddition/util/CommandUtils.java
+@@ -88,7 +88,7 @@ public class CommandUtils {
+      * 获取命令参数中的玩家对象
+      */
+     public static ServerPlayer getArgumentPlayer(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+-        return EntityArgument.getPlayer(context, PLAYER);
++        return requireOwner(EntityArgument.getPlayer(context, PLAYER));
+     }
+ 
+     /**
+@@ -224,7 +224,7 @@ public class CommandUtils {
+      */
+     public static EntityPlayerMPFake requireFakePlayer(Player player) throws CommandSyntaxException {
+         if (player instanceof EntityPlayerMPFake) {
+-            return (EntityPlayerMPFake) player;
++            return (EntityPlayerMPFake) requireOwner((EntityPlayerMPFake) player);
+         }
+         throw createNotFakePlayerException(player);
+     }
+diff --git a/src/main/java/boat/carpetorgaddition/util/PlayerUtils.java b/src/main/java/boat/carpetorgaddition/util/PlayerUtils.java
+index 71c4feef6ced8955a6be8dffd1db2f2cb56a58db..0b0ce6a065ba177ba4058496fd5b67c8ab502455 100644
+--- a/src/main/java/boat/carpetorgaddition/util/PlayerUtils.java
++++ b/src/main/java/boat/carpetorgaddition/util/PlayerUtils.java
+@@ -170,6 +170,10 @@ public class PlayerUtils {
+      * 让一名假玩家退出游戏
+      */
+     public static void exitGame(EntityPlayerMPFake fakePlayer) {
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(fakePlayer)) {
++            fakePlayer.getBukkitEntity().taskScheduler.schedule(current -> exitGame((EntityPlayerMPFake) current), null, 1L);
++            return;
++        }
+         fakePlayer.kill(ServerUtils.getWorld(fakePlayer));
+     }
+ 
+diff --git a/src/main/java/boat/carpetorgaddition/util/WorldUtils.java b/src/main/java/boat/carpetorgaddition/util/WorldUtils.java
+index 8c0ad34ff72ec1d17e57bc855ccb9bca42e14784..435db2056ec0c858bb23b10bc27099049fc4849a 100644
+--- a/src/main/java/boat/carpetorgaddition/util/WorldUtils.java
++++ b/src/main/java/boat/carpetorgaddition/util/WorldUtils.java
+@@ -26,7 +26,6 @@ import net.minecraft.world.phys.Vec3;
+ 
+ import java.util.ArrayList;
+ import java.util.List;
+-import java.util.Set;
+ 
+ @SuppressWarnings("unused")
+ @ExtendModule(module = "carpet", part = "org")
+@@ -130,7 +129,9 @@ public class WorldUtils {
+      * @param pitch  传送后实体的俯仰角
+      */
+     public static void teleport(Entity source, ServerLevel world, double x, double y, double z, float yaw, float pitch) {
+-        source.teleportTo(world, x, y, z, Set.of(), yaw, pitch, true);
++        if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(source)) {
++            source.getBukkitEntity().teleportAsync(new org.bukkit.Location(world.getWorld(), x, y, z, yaw, pitch));
++        }
+     }
+ 
+     /**
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/FakePlayerSpawner.java b/src/main/java/boat/carpetorgaddition/wheel/FakePlayerSpawner.java
+index 140c4fdc6e60f1b347ee6272b5c16ef1f682a620..991f194156a74a2245daad99ce7ee50b7e73a5a9 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/FakePlayerSpawner.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/FakePlayerSpawner.java
+@@ -189,12 +189,21 @@ public class FakePlayerSpawner {
+                 ));
+         if (login.isCompletedExceptionally()) return false;
+         // The future can already be complete, so the caller need not own the fake player's region.
++        var summonerName = this.summoner == null || this.silence ? null : this.summoner.getGameProfile().name();
+         login.whenComplete((bot, failure) -> {
+             if (failure != null) {
+                 CarpetOrgAddition.LOGGER.warn("ORG fake player login failed for {}", this.name, failure);
+             } else {
+                 bot.getBukkitEntity().taskScheduler.schedule(
+-                        entity -> onReady.accept((EntityPlayerMPFake) entity), null, 1L);
++                        entity -> {
++                              if (summonerName != null && boat.carpetorgaddition.CarpetOrgAdditionSettings.DISPLAY_PLAYER_SUMMONER.value()) {
++                                  var text = boat.carpetorgaddition.wheel.text.LocalizationKeys.Rule.Message.DISPLAY_PLAYER_SUMMONER
++                                          .translate(net.minecraft.network.chat.Component.literal(summonerName));
++                                  boat.carpetorgaddition.util.MessageUtils.sendMessage(this.server, text);
++                                  CarpetOrgAddition.LOGGER.info("{} has summoned {} at {}", summonerName, this.name, entity.blockPosition());
++                              }
++                              onReady.accept((EntityPlayerMPFake) entity);
++                          }, null, 1L);
+             }
+         });
+         return true;
+diff --git a/src/main/java/boat/carpetorgaddition/wheel/screen/WithButtonPlayerInventoryScreenHandler.java b/src/main/java/boat/carpetorgaddition/wheel/screen/WithButtonPlayerInventoryScreenHandler.java
+index 21c9992c78ead8d16acafaf3b45a3d568bb30cfd..fa7f3fe4839473f09c2c5fc92fee897de2b3ca50 100644
+--- a/src/main/java/boat/carpetorgaddition/wheel/screen/WithButtonPlayerInventoryScreenHandler.java
++++ b/src/main/java/boat/carpetorgaddition/wheel/screen/WithButtonPlayerInventoryScreenHandler.java
+@@ -34,16 +34,26 @@ public class WithButtonPlayerInventoryScreenHandler extends ChestMenu implements
+             7, InventoryMenu.EMPTY_ARMOR_SLOT_SHIELD
+     );
+ 
++    private final ServerPlayer owner;
++
++    @Override
++    public boolean stillValid(Player player) {
++        return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.owner)
++                && !this.owner.isRemoved() && this.owner.isAlive() && super.stillValid(player);
++    }
++
+     public WithButtonPlayerInventoryScreenHandler(int containerId, ServerPlayer interviewee, ServerPlayer visitor) {
+         WithButtonPlayerInventory inventory = PlayerComponentCoordinator.of(interviewee).getWithButtonPlayerInventory();
+         super(MenuType.GENERIC_9x6, containerId, visitor.getInventory(), inventory, 6);
++        this.owner = interviewee;
+         this.inventory = inventory;
+         this.server = ServerUtils.getServer(interviewee);
+     }
+ 
+     @Override
+     public void clicked(int slotIndex, int buttonNum, ContainerInput containerInput, Player player) {
+-        Container container = this.inventory.getSubInventory(slotIndex);
++        if (!stillValid(player)) return;
++        Container container = slotIndex >= 0 && slotIndex < 54 ? this.inventory.getSubInventory(slotIndex) : null;
+         ClickType clickType = ClickType.of(buttonNum);
+         if (container instanceof ButtonInventory buttonInventory) {
+             if (ServerUtils.getCurrentGameTick(this.server) != this.lastClickTime) {
+@@ -75,10 +85,12 @@ public class WithButtonPlayerInventoryScreenHandler extends ChestMenu implements
+      */
+     @Override
+     public ItemStack quickMoveStack(Player player, int slotIndex) {
+-        return quickMoveStack(this, slotIndex);
++        return stillValid(player) ? quickMoveStack(this, slotIndex) : ItemStack.EMPTY;
+     }
+ 
+     public static ItemStack quickMoveStack(WithButtonPlayerInventoryScreenHandler menu, int slotIndex) {
++        if (slotIndex < 0 || slotIndex >= menu.slots.size()
++                || (slotIndex < 54 && menu.inventory.getSubInventory(slotIndex) instanceof ButtonInventory)) return ItemStack.EMPTY;
+         Slot slot = menu.slots.get(slotIndex);
+         ItemStack remaining = slot.getItem().copy();
+         if (remaining.isEmpty()) {
