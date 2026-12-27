@@ -207,15 +207,21 @@ abstract class ImportExtendRepos : BaseTask() {
                             // ignores the mail headers, so the commit author is deterministic (configured maintainer
                             // identity) rather than inherited from an old From: line. One commit per patch keeps the
                             // feature-patch history that rebuildExtendSourcePatches exports back via format-patch.
-                            Git(target)("apply", "--whitespace=fix", abs).executeSilently(silenceErr = true)
+                            // Three-way apply: the tracked patches are authored against the pristine upstream
+                            // tree, but they run on top of the weight commit (redirect + blacklist +
+                            // @ExtendModule). `-3` lets git rebuild the pre-image from the upstream blob that
+                            // cw-upstream-base still holds in this same repository, so the stamp/redirect
+                            // rewrites merge in instead of breaking every patch context.
+                            Git(target)("apply", "-3", "--whitespace=fix", abs).executeSilently(silenceErr = true)
                             Git(target)("add", "-A").executeSilently(silenceErr = true)
                             val subject = patch.fileName.toString().removeSuffix(".patch").replaceFirst(Regex("^\\d+-"), "")
                             Git(target)("commit", "--author=" + authorName.get() + " <" + authorEmail.get() + ">", "-m", subject, "--no-verify", "--allow-empty").runSilently(silenceErr = true)
                             applied++
                         } catch (e: Throwable) {
-                            Git(target)("am", "--quit").runSilently(silenceErr = true)
-                            Git(target)("checkout", "--", ".").runSilently(silenceErr = true)
-                            Git(target)("clean", "-ffd").runSilently(silenceErr = true)
+                            // A conflicted three-way apply leaves unmerged index entries and conflict markers in
+                            // the tree; hard-reset back to the last good commit so the next patch starts clean.
+                            Git(target)("reset", "--hard", "--quiet").runSilently(silenceErr = true)
+                            Git(target)("clean", "-xfdq").runSilently(silenceErr = true)
                             logger.warn("  source patch '" + patch.fileName + "' failed to apply on " + repo.name + ": " + e.message)
                         } finally {
                             Files.deleteIfExists(tmp)
