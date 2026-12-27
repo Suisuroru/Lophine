@@ -212,6 +212,16 @@ abstract class ImportExtendRepos : BaseTask() {
                             // @ExtendModule). `-3` lets git rebuild the pre-image from the upstream blob that
                             // cw-upstream-base still holds in this same repository, so the stamp/redirect
                             // rewrites merge in instead of breaking every patch context.
+                            // A patch whose targets were removed by this repo's own [blacklist] can never apply:
+                            // the weight commit deleted them, so there is no pre-image to merge against. Skipping
+                            // (instead of failing) keeps a stale patch from aborting the whole import.
+                            val trackedTargets = patchTargets(normalized)
+                            val presentTargets = trackedTargets.filter { isTracked(target, it) }
+                            if (trackedTargets.isNotEmpty() && presentTargets.isEmpty()) {
+                                logger.warn("  source patch '" + patch.fileName + "' skipped on " + repo.name +
+                                    ": all " + trackedTargets.size + " target(s) were removed by [blacklist]")
+                                continue
+                            }
                             Git(target)("apply", "-3", "--whitespace=fix", abs).executeSilently(silenceErr = true)
                             Git(target)("add", "-A").executeSilently(silenceErr = true)
                             val subject = patch.fileName.toString().removeSuffix(".patch").replaceFirst(Regex("^\\d+-"), "")
@@ -295,3 +305,19 @@ private fun blacklistCandidatePaths(file: Path, repoRoot: Path): List<Path> {
     result.add(repoRoot.toAbsolutePath().normalize().relativize(file.toAbsolutePath().normalize()))
     return result
 }
+
+/** Repo-relative paths touched by a unified diff / format-patch body, read from its `diff --git` headers. */
+private fun patchTargets(patch: ByteArray): List<String> =
+    String(patch, Charsets.ISO_8859_1).lineSequence()
+        .filter { it.startsWith("diff --git ") }
+        .mapNotNull { line ->
+            // `diff --git a/<path> b/<path>`; the b-side is authoritative for a normal apply.
+            val b = line.substringAfter(" b/", "")
+            b.takeIf { it.isNotEmpty() && it != line }
+        }
+        .distinct()
+        .toList()
+
+/** True when [path] (repo-relative, forward slashes) exists in the target repository index. */
+private fun isTracked(target: Path, path: String): Boolean =
+    Git(target)("ls-files", "--error-unmatch", "--", path).runSilently(silenceErr = true) == 0
