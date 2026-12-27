@@ -125,6 +125,9 @@ internal fun stampExtendModuleAnnotation(file: Path, module: String, part: Strin
     val annotation = "@ExtendModule(module = \"$module\", part = \"$part\")"
     val importLine = "import $importFqn;"
 
+    // Insert the import directly below `package` (followed by one blank line). This is the exact layout
+    // the tracked feature patches in the extension repos were authored against, so keeping it stable is
+    // what lets every patch in patchDir apply on top of the weight commit without context drift.
     val pkgIdx = lines.indexOfFirst { it.trimStart().startsWith("package ") }
     val insertImportAt = if (pkgIdx >= 0) pkgIdx + 1 else 0
     val typeIdx = lines.indexOfFirst { it == it.trimStart() && EXTEND_MODULE_TYPE_DECL.containsMatchIn(it) }

@@ -44,12 +44,26 @@ class ImportExtendReposTest : TaskTest() {
         assertTrue(text.contains("""@ExtendModule(module = "carpetmod", part = "carpet")"""), "stamped:\n$text")
         assertTrue(text.contains("import fun.bm.morninggloryclip.annotation.ExtendModule;"), "import added:\n$text")
 
-        // Only code is imported; the repo's build files / docs stay out of the tracked tree.
-        assertTrue(!base.resolve("carpet/build.gradle").isRegularFile(), "non-source files are not imported")
-        assertTrue(!base.resolve("carpet/README.md").isRegularFile(), "non-source files are not imported")
+        // Three-stage import: stage 1 versions the WHOLE upstream branch tree, so the repo's build
+        // files / docs are tracked too (they are not compiled, but they are part of the branch).
+        assertTrue(base.resolve("carpet/build.gradle").isRegularFile(), "upstream build files are tracked")
+        assertTrue(base.resolve("carpet/README.md").isRegularFile(), "upstream docs are tracked")
+
+        // The two stage boundaries must both exist: cw-upstream-base (pristine tree) and
+        // cw-source-base (the weightChanges commit the feature patches diff against).
+        val repoGit = Git(base.resolve("carpet"))
+        assertTrue(repoGit("rev-parse", "--verify", "cw-upstream-base").runSilently().let { true }, "upstream tag exists")
+        assertTrue(repoGit("rev-parse", "--verify", "cw-source-base").runSilently().let { true }, "source tag exists")
+        // weightChanges sits exactly one commit above the pristine upstream tree.
+        assertEquals(
+            "1",
+            repoGit("rev-list", "--count", "cw-upstream-base..cw-source-base").getText().trim(),
+            "weightChanges is a single commit on top of the upstream tree",
+        )
+
         // The processed tree is the committed base, so it holds no uncommitted diff that would
         // leak into generated carpet patches.
-        assertEquals("", Git(base.resolve("carpet"))("status", "--porcelain").getText().trim())
+        assertEquals("", repoGit("status", "--porcelain").getText().trim())
     }
 
     companion object {

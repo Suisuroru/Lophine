@@ -117,8 +117,9 @@ class CoreTasks(
 
     // Produce a reviewable [redirect] draft by matching the imported tree against the Minecraft sources.
     // Populate the imported extension sources before the server consumes them via the added srcDirs.
-    // (applyAllPatches applies patches only; importExtendRepos fills carpet/fabric-carpet, which the fork
-    // build wires as a compile source set, so tie it to the compile/resource tasks here.)
+    // importExtendRepos is triggered from two places: applyAllServerPatches (so applyAllPatches forms
+    // the extra-module/<repo> trees at apply time instead of only after a compile) and the compile/resource
+    // tasks below (so a plain build never compiles against a missing imported tree).
     init {
         project.tasks.configureEach {
             if (name == "compileJava" || name == "processResources") {
@@ -337,9 +338,14 @@ class CoreTasks(
                 val applyAllServerPatches = project.tasks.register("applyAllServerPatches") {
                     group = "patching"
                     description = "Applies all Minecraft and upstream server patches " +
-                        "(equivalent to '${serverTasks.applyPatches.name} applyServerPatches')"
+                        "(equivalent to '${serverTasks.applyPatches.name} applyServerPatches')" +
+                        ", then refreshes imported extension repositories ([imports] in comfreyweight.conf)"
                     dependsOn(serverTasks.applyPatches)
                     dependsOn("applyServerPatches")
+                    // The patcher's applyAllPatches nested build runs only this aggregate task; without this
+                    // dependency the extension repos are formed solely as a compileJava side effect, so a
+                    // fresh apply leaves no extra-module/<repo> tree and the module is never loaded locally.
+                    dependsOn(importExtendRepos)
                 }
                 val rebuildAllServerFilePatches = project.tasks.register("rebuildAllServerFilePatches") {
                     group = "patching"

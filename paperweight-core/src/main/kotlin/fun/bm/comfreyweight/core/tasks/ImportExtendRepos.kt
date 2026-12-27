@@ -11,7 +11,6 @@ import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.PathMatcher
-import java.nio.file.StandardCopyOption
 import kotlin.io.path.*
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
@@ -26,16 +25,20 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 
 /**
- * Imports each configured extension repository's CODE into the tracked working tree under
- * `<importDir>/<path>`, in `[imports]` order:
- *  1. clone/reset the full repo into a build-cache staging area (to read the pinned ref);
- *  2. copy ONLY the configured `[sources]` roots, merged together, into the tracked target (drops
- *     build files / docs / gradle wrapper / etc.);
- *  3. init the target as a git repo and commit the merged pristine code as the base;
- *  4. apply that repo's `[redirect]`, drop its `[blacklist]` files, and stamp `@ExtendModule`.
+ * Imports each configured extension repository into the tracked working tree under
+ * `<importDir>/<path>`, in `[imports]` order, as a three-stage git history:
  *
- * Merging lets a module span multiple source roots (e.g. src/main/java + src/client/java, or a
- * multi-project library layout) into one package tree.
+ *  1. `cw-upstream-base` - the pinned ref is checked out straight into the target, so the base commit
+ *     holds the ENTIRE upstream branch tree (every source root, resources, build files), not just the
+ *     configured `[sources]` roots;
+ *  2. `cw-source-base` - one weight commit on top holding the import-time rewrites: that repo's
+ *     `[redirect]`, its `[blacklist]` deletions and the `@ExtendModule` stamps for its `[sources]` roots;
+ *  3. feature patches - each `.patch` in the repo's `patchDir` becomes its own commit above
+ *     `cw-source-base`, so `rebuildExtendSourcePatches` can export them back with `git format-patch`.
+ *
+ * Keeping the upstream tree, the weightChanges and the feature patches in separate commits is what
+ * makes the patch baseline stable: a feature patch diffs against the weight-adjusted tree only, and a
+ * re-import can never silently move that baseline.
  */
 @DisableCachingByDefault(because = "Clones git repositories and rewrites their sources")
 abstract class ImportExtendRepos : BaseTask() {
@@ -107,38 +110,32 @@ abstract class ImportExtendRepos : BaseTask() {
                 logger.warn("Skipping ${repo.name}: no ref configured")
                 continue
             }
-            val staging = stagingDir(repo.name)
-            staging.deleteRecursive()
-            staging.createDirectories()
-            Git(staging)("init", "--quiet").executeSilently(silenceErr = true)
-            Git(staging)("remote", "add", "origin", repo.url).executeSilently(silenceErr = true)
-            Git(staging)("fetch", "--depth", "1", "origin", ref).executeSilently(silenceErr = true)
-            Git(staging)("checkout", "-f", "FETCH_HEAD").executeSilently(silenceErr = true)
-
             val target = importBase.resolve(repo.path)
             target.deleteIfPresent()
             target.createDirectories()
-            var copied = 0
-            for (src in repo.sources) {
-                val root = staging.resolve(src)
-                if (!root.exists()) {
-                    logger.warn("${repo.name}: source root not found: $src")
-                    continue
-                }
-                root.walk().filter { it.isRegularFile() }.forEach { f ->
-                    // Preserve the repo-relative layout (keep src/main/java/...) so multiple roots merge without collisions.
-                    val rel = staging.relativize(f)
-                    val dst = target.resolve(rel)
-                    dst.parent.createDirectories()
-                    Files.copy(f, dst, StandardCopyOption.REPLACE_EXISTING)
-                    copied++
-                }
-            }
-            // Start a git repo for the tracked target.
+
+            // ---- Stage 1: the whole upstream branch tree -----------------------------------------
+            // Clone straight into the tracked target (instead of copying selected roots out of a staging
+            // clone) so every path of the upstream branch is versioned at cw-upstream-base.
             Git(target)("init", "--quiet").executeSilently(silenceErr = true)
+            // Force LF in the working tree: the imported tree is the context the LF `.patch` files apply
+            // against, and a Windows core.autocrlf=true checkout would rewrite every line to CRLF.
+            Git(target)("config", "core.autocrlf", "false").runSilently(silenceErr = true)
+            Git(target)("config", "core.eol", "lf").runSilently(silenceErr = true)
             Git(target)("config", "user.email", authorEmail.get()).runSilently(silenceErr = true)
             Git(target)("config", "user.name", authorName.get()).runSilently(silenceErr = true)
+            Git(target)("remote", "add", "origin", repo.url).executeSilently(silenceErr = true)
+            Git(target)("fetch", "--quiet", "--depth", "1", "origin", ref).executeSilently(silenceErr = true)
+            // Named branch (not detached HEAD) so the weight commit and the feature patches build a
+            // linear, re-exportable history on top of the upstream tree.
+            Git(target)("checkout", "--quiet", "-B", "imported", "FETCH_HEAD").executeSilently(silenceErr = true)
+            val upstreamFiles = countTreeFiles(target)
+            // cw-upstream-base marks the pristine upstream commit itself: the whole branch tree, no rewrites.
+            Git(target)("tag", "-f", "cw-upstream-base").runSilently(silenceErr = true)
 
+            // ---- Stage 2: weightChanges (redirect + blacklist + @ExtendModule) --------------------
+            // The only import-time rewrites, committed separately so the feature patches that follow
+            // always diff against the weight-adjusted tree (a stable, reproducible baseline).
             val rules = buildRedirectRules(repo.redirect)
             val blacklistMatchers = repo.blacklist.mapNotNull { glob ->
                 try {
@@ -148,30 +145,44 @@ abstract class ImportExtendRepos : BaseTask() {
                     null
                 }
             }
+            val sourceRoots = repo.sources.map { it.trim('/').replace('\\', '/') }
             var rewritten = 0
             var stamped = 0
             var blacklisted = 0
-            target.walk().filter { it.isRegularFile() && it.name.endsWith(".java") }.toList().forEach { source ->
-                if (blacklistMatchers.isNotEmpty() && isBlacklisted(source, target, blacklistMatchers)) {
-                    source.deleteIfExists()
-                    blacklisted++
-                } else {
-                    if (!rules.isEmpty) {
-                        val original = source.readText()
-                        val redirected = applyRedirect(original, rules)
-                        if (redirected != original) { source.writeText(redirected); rewritten++ }
+            Files.walk(target).use { stream ->
+                stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".java") && !isInGitDir(target, it) }
+                    .toList()
+                    .forEach { source ->
+                        if (blacklistMatchers.isNotEmpty() && isBlacklisted(source, target, blacklistMatchers)) {
+                            source.deleteIfExists()
+                            blacklisted++
+                        } else {
+                            if (!rules.isEmpty) {
+                                val original = source.readText()
+                                val redirected = applyRedirect(original, rules)
+                                if (redirected != original) {
+                                    source.writeText(redirected)
+                                    rewritten++
+                                }
+                            }
+                            // Stamp only the code actually compiled ([sources] roots); the rest of the
+                            // upstream tree (client/test/overlays) is versioned but left untouched.
+                            if (isInSourceRoot(target.relativize(source), sourceRoots) &&
+                                stampExtendModuleAnnotation(source, repo.module, repo.part, annotationImport.get())
+                            ) {
+                                stamped++
+                            }
+                        }
                     }
-                    if (stampExtendModuleAnnotation(source, repo.module, repo.part, annotationImport.get())) stamped++
-                }
             }
-            // Commit the PROCESSED base: redirect + blacklist + @ExtendModule are part of the tracked source,
-            // so they are not an uncommitted diff that would leak into generated carpet patches.
             Git(target)("add", "-A").executeSilently(silenceErr = true)
-            Git(target)("commit", "-m", "Import " + repo.name + "@" + ref + " (merged sources + redirect + @ExtendModule)", "--no-verify").runSilently(silenceErr = true)
-            // Feature-patch style: mark the pristine processed base so rebuildExtendSourcePatches can
+            Git(target)("commit", "--allow-empty", "-m", "weightChanges: redirect + blacklist + @ExtendModule for " + repo.name + "@" + ref, "--no-verify").runSilently(silenceErr = true)
+            // Feature-patch style: mark the weight-adjusted base so rebuildExtendSourcePatches can
             // `git format-patch cw-source-base..HEAD` (one .patch per commit) and future applies run from here.
             Git(target)("tag", "-f", "cw-source-base").runSilently(silenceErr = true)
-            // N4b-3: apply tracked source patches (fabric-strip etc.) on top of the base commit so in-tree
+
+            // ---- Stage 3: feature patches --------------------------------------------------------
+            // Apply tracked source patches (fabric-strip etc.) on top of the weight commit so in-tree
             // edits are durable across the destructive re-import. Patch paths are relative to this repo target.
             val patchDirName = repo.patchDir
             if (!patchDirName.isNullOrBlank()) {
@@ -182,9 +193,11 @@ abstract class ImportExtendRepos : BaseTask() {
                     }
                     var applied = 0
                     for (patch in patchFiles) {
-                        // Normalize CRLF -> LF so a Windows core.autocrlf checkout of the .patch files cannot
-                        // break patch application against the LF imported tree. ISO-8859-1 keeps bytes unchanged.
+                        // Normalize CRLF -> LF (and drop a stray BOM) so a Windows core.autocrlf checkout of
+                        // the .patch files cannot break patch application against the LF imported tree.
+                        // ISO-8859-1 keeps bytes unchanged.
                         val normalized = String(Files.readAllBytes(patch), Charsets.ISO_8859_1)
+                            .removePrefix("\u00EF\u00BB\u00BF")
                             .replace("\r\n", "\n").toByteArray(Charsets.ISO_8859_1)
                         val tmp = Files.createTempFile("cw-sourcepatch-", ".patch")
                         val abs = tmp.toAbsolutePath().toString()
@@ -214,20 +227,46 @@ abstract class ImportExtendRepos : BaseTask() {
                 }
             }
             logger.lifecycle("Imported [imports] " + repo.name + "@" + ref + " -> " + projectRoot.relativize(target) +
-                " (module=" + repo.module + ", part=" + repo.part + ", sources=" + repo.sources.joinToString("+") + "): " +
-                copied + " files, " + rewritten + " redirected, " + stamped + " stamped, " + blacklisted + " blacklisted")
+                " (module=" + repo.module + ", part=" + repo.part + ", upstream-tree=" + upstreamFiles + " files): " +
+                rewritten + " redirected, " + stamped + " stamped, " + blacklisted + " blacklisted")
         }
     }
 
-    private fun stagingDir(name: String): Path =
-        layout.buildDirectory.dir("comfreyweight/extend-staging/" + name).get().asFile.toPath().also { it.createDirectories() }
-
+    /**
+     * Recursively deletes [this] tree, clearing the read-only bit git sets on pack/loose objects first
+     * (Windows refuses to unlink read-only files, which would otherwise leave a half-deleted .git).
+     */
     private fun Path.deleteIfPresent() {
-        if (exists()) deleteRecursive()
+        if (!exists()) return
+        try {
+            deleteRecursive()
+        } catch (e: Throwable) {
+            Files.walk(this).use { stream -> stream.forEach { runCatching { it.toFile().setWritable(true) } } }
+            deleteRecursive()
+        }
     }
 }
 
 private val IMPORT_SOURCE_ROOTS = listOf("/src/main/java/", "/src/client/java/", "/src/common/java/")
+
+/** Number of tracked-tree files in [root] (the `.git` directory is not part of the imported tree). */
+private fun countTreeFiles(root: Path): Int =
+    Files.walk(root).use { stream ->
+        stream.filter { Files.isRegularFile(it) && !isInGitDir(root, it) }.count().toInt()
+    }
+
+private fun isInGitDir(root: Path, file: Path): Boolean {
+    val rel = root.relativize(file)
+    return rel.nameCount > 0 && rel.getName(0).toString() == ".git"
+}
+
+/** True when the repo-relative path [rel] lives under one of the configured `[sources]` roots. */
+private fun isInSourceRoot(rel: Path, sources: List<String>): Boolean {
+    val normalized = rel.toString().replace(java.io.File.separatorChar, '/')
+    return sources.any { src ->
+        src.isEmpty() || normalized == src || normalized.startsWith(src + "/")
+    }
+}
 
 /** True when [file] matches a blacklist glob, tested against its source-root-relative and repo-relative paths. */
 private fun isBlacklisted(file: Path, repoRoot: Path, matchers: List<PathMatcher>): Boolean {
