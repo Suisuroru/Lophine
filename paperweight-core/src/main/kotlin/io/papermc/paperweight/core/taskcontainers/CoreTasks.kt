@@ -104,15 +104,23 @@ class CoreTasks(
     // tree is added as an extend source set by the fork build (excluded from the version-1 compile).
     val importExtendRepos = tasks.register<ImportExtendRepos>("importExtendRepos") {
         group = GENERAL_TASK_GROUP
-        description = "Clones [repos] extension repositories, applies [redirect] and stamps @ExtendModule"
+        description = "Imports [imports] extension repositories as an editable three-stage git history (an existing tree is reused)"
         importConfig.set(project.coreExt.activeFork.flatMap { it.importConfig }.orElse(project.coreExt.paper.importConfig))
+        // Importing is non-destructive by default: an existing imported tree is reused so the commits a
+        // human made inside <importDir>/<repo> survive. Re-deriving the tree (upstream ref / [redirect] /
+        // [blacklist] changed) is opt-in, because it discards those commits.
+        forceReimport.set(project.providers.gradleProperty("cwForceReimport").map { it.equals("true", ignoreCase = true) }.orElse(false))
     }
 
     val rebuildExtendSourcePatches = tasks.register<RebuildExtendSourcePatches>("rebuildExtendSourcePatches") {
         group = GENERAL_TASK_GROUP
         description = "Rebuilds imported extension repos' tracked source patches from their per-patch commits (feature-patch style: git format-patch cw-source-base..HEAD)"
         importConfig.set(project.coreExt.activeFork.flatMap { it.importConfig }.orElse(project.coreExt.paper.importConfig))
-        dependsOn(importExtendRepos)
+        // No dependency on importExtendRepos on purpose: the imported tree IS the editable commit history,
+        // so exporting the .patch files must read that history instead of regenerating it first (a
+        // regeneration would discard the very commits being exported). Ordering still holds when both
+        // tasks are requested together.
+        mustRunAfter(importExtendRepos)
     }
 
     // Produce a reviewable [redirect] draft by matching the imported tree against the Minecraft sources.

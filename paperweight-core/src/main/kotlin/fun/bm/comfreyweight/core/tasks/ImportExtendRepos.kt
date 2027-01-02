@@ -70,12 +70,23 @@ abstract class ImportExtendRepos : BaseTask() {
     @get:Input
     abstract val authorEmail: Property<String>
 
+    /**
+     * Rebuild the imported tree from scratch instead of reusing an existing one. Off by default: the
+     * imported tree is the editable commit history, so it is reused in place, which is what lets a
+     * human amend, rebase or add commits inside `<importDir>/<path>` and export them back with
+     * `rebuildExtendSourcePatches`. Enable with `-PcwForceReimport=true` only when the upstream ref,
+     * `[redirect]`, `[blacklist]` or `[sources]` changed and the weight commit must be re-derived.
+     */
+    @get:Input
+    abstract val forceReimport: Property<Boolean>
+
     override fun init() {
         super.init()
         importRootDir.convention(layout.projectDirectory.dir(".."))
         reposDir.convention(layout.projectDirectory.dir("../carpet"))
         annotationImport.convention("fun.bm.morninggloryclip.annotation.ExtendModule")
         repoFilter.convention("")
+        forceReimport.convention(false)
         authorName.convention("Helvetica Volubi")
         authorEmail.convention("suisuroru@blue-millennium.fun")
     }
@@ -111,6 +122,26 @@ abstract class ImportExtendRepos : BaseTask() {
                 continue
             }
             val target = importBase.resolve(repo.path)
+            // The imported tree is the editable commit history, not a disposable build artifact. When it
+            // already carries both stage tags it is reused in place, so every commit a human made inside
+            // <importDir>/<path> survives each apply and can be exported back with
+            // rebuildExtendSourcePatches. Only a missing tree, a missing stage tag or an explicit
+            // -PcwForceReimport=true re-derives it from the upstream ref.
+            if (!forceReimport.get() && isReusableImport(target)) {
+                // Reuse keeps the human commits, but it also keeps whatever upstream ref the tree was
+                // originally built from. Warn when the configured ref moved on, so a stale tree is never
+                // silently compiled: re-deriving is then a deliberate -PcwForceReimport=true choice.
+                val recordedRef = gitConfigValue(target, "cw.import.ref")
+                if (recordedRef.isNotEmpty() && recordedRef != ref) {
+                    logger.warn("Reused import " + repo.name + " was built from ref " + recordedRef + " but " +
+                        ref + " is now configured: the tree (and every commit in it) is kept as-is; run with " +
+                        "-PcwForceReimport=true to re-derive it from " + ref)
+                }
+                logger.lifecycle("Reused import " + repo.name + "@" + ref + " -> " + projectRoot.relativize(target) +
+                    ": edit/amend commits there, then run rebuildExtendSourcePatches to refresh the .patch files" +
+                    " (-PcwForceReimport=true re-derives the tree from the upstream ref)")
+                continue
+            }
             target.deleteIfPresent()
             target.createDirectories()
 
@@ -132,6 +163,9 @@ abstract class ImportExtendRepos : BaseTask() {
             val upstreamFiles = countTreeFiles(target)
             // cw-upstream-base marks the pristine upstream commit itself: the whole branch tree, no rewrites.
             Git(target)("tag", "-f", "cw-upstream-base").runSilently(silenceErr = true)
+            // Remember which upstream ref produced this tree: a later import reuses the tree, and this is
+            // how it can tell the caller when the configured ref has moved on since.
+            Git(target)("config", "cw.import.ref", ref).runSilently(silenceErr = true)
 
             // ---- Stage 2: weightChanges (redirect + blacklist + @ExtendModule) --------------------
             // The only import-time rewrites, committed separately so the feature patches that follow
@@ -261,6 +295,24 @@ abstract class ImportExtendRepos : BaseTask() {
             deleteRecursive()
         }
     }
+}
+
+/**
+ * True when [target] is an imported git tree already holding both stage tags, i.e. a complete
+ * three-stage history (upstream tree + weightChanges) whose feature-patch commits can be edited and
+ * re-exported instead of being thrown away by every import.
+ */
+private fun isReusableImport(target: Path): Boolean {
+    if (!Files.isDirectory(target.resolve(".git"))) return false
+    val git = Git(target)
+    return git("rev-parse", "--verify", "--quiet", "cw-upstream-base^{commit}").runSilently(silenceErr = true) == 0 &&
+        git("rev-parse", "--verify", "--quiet", "cw-source-base^{commit}").runSilently(silenceErr = true) == 0
+}
+
+/** Value of the repo-local git config [key], or "" when it is not set. */
+private fun gitConfigValue(repo: Path, key: String): String {
+    val result = Git(repo)("config", "--get", key).runSilently(silenceOut = true, silenceErr = true)
+    return if (result == 0) Git(repo)("config", "--get", key).getText().trim() else ""
 }
 
 private val IMPORT_SOURCE_ROOTS = listOf("/src/main/java/", "/src/client/java/", "/src/common/java/")
